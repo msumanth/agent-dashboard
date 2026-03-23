@@ -1,0 +1,15 @@
+{
+  "name": "agent-taskboard-backend",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch --experimental-sqlite src/index.js",
+    "start": "node --experimental-sqlite src/index.js"
+  },
+  "dependencies": {
+    "fastify": "^5.2.1",
+    "fastify-plugin": "^5.0.1",
+    "uuid": "^11.0.5",
+    "ws": "^8.18.0"
+  }
+}
