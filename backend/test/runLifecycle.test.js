@@ -18,6 +18,9 @@ const { buildApp } = await import('../src/app.js')
 
 let app, tmp, repo, argsFile
 
+// Requests as the UI makes them through the Vite proxy (Host: 127.0.0.1:3001)
+const inject = opts => app.inject({ ...opts, headers: { host: '127.0.0.1:3001', ...opts.headers } })
+
 const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim()
 const branchExists = branch => {
   try { git('rev-parse', '--verify', '--quiet', `refs/heads/${branch}`); return true } catch { return false }
@@ -26,7 +29,7 @@ const branchExists = branch => {
 async function waitForRun(runId, timeoutMs = 10_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    const run = (await app.inject({ method: 'GET', url: `/api/runs/${runId}` })).json()
+    const run = (await inject({ method: 'GET', url: `/api/runs/${runId}` })).json()
     if (!['pending', 'running'].includes(run.status)) return run
     await new Promise(r => setTimeout(r, 50))
   }
@@ -34,13 +37,13 @@ async function waitForRun(runId, timeoutMs = 10_000) {
 }
 
 async function createTask(body) {
-  const res = await app.inject({ method: 'POST', url: '/api/tasks', payload: { title: 'Add hello', prompt: 'write hello.txt', work_dir: repo, ...body } })
+  const res = await inject({ method: 'POST', url: '/api/tasks', payload: { title: 'Add hello', prompt: 'write hello.txt', work_dir: repo, ...body } })
   assert.equal(res.statusCode, 200, res.body)
   return res.json()
 }
 
 async function startRun(taskId) {
-  const res = await app.inject({ method: 'POST', url: `/api/tasks/${taskId}/runs` })
+  const res = await inject({ method: 'POST', url: `/api/tasks/${taskId}/runs` })
   assert.equal(res.statusCode, 200, res.body)
   return res.json()
 }
@@ -52,7 +55,7 @@ before(async () => {
   process.env.FAKE_CLAUDE_ARGS_FILE = argsFile
   execFileSync('git', ['init', '-q', '-b', 'main', repo])
   execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: repo })
-  app = await buildApp({ logger: false })
+  app = await buildApp({ logger: false, port: 3001 })
 })
 
 after(async () => {
@@ -82,18 +85,18 @@ test('a completed run keeps its branch with the agent\'s work committed', { skip
   assert.equal(existsSync(run.worktree_path), false, 'worktree directory removed')
 
   // Logs are parsed entries, not raw JSON
-  const logs = (await app.inject({ method: 'GET', url: `/api/runs/${run.id}/logs` })).json()
+  const logs = (await inject({ method: 'GET', url: `/api/runs/${run.id}/logs` })).json()
   const types = logs.map(l => l.type)
   for (const t of ['system', 'text', 'tool_use', 'tool_result', 'result']) assert.ok(types.includes(t), `has ${t}: ${types}`)
   assert.ok(logs.some(l => l.type === 'result' && l.content.startsWith('All done')))
   assert.ok(logs.some(l => l.content === `Committed uncommitted changes to ${run.branch}`))
 
   // Cleanup deletes the branch, and is idempotent
-  const cleaned = await app.inject({ method: 'POST', url: `/api/runs/${run.id}/cleanup` })
+  const cleaned = await inject({ method: 'POST', url: `/api/runs/${run.id}/cleanup` })
   assert.equal(cleaned.statusCode, 200, cleaned.body)
   assert.ok(cleaned.json().branch_deleted_at)
   assert.equal(branchExists(run.branch), false)
-  const again = await app.inject({ method: 'POST', url: `/api/runs/${run.id}/cleanup` })
+  const again = await inject({ method: 'POST', url: `/api/runs/${run.id}/cleanup` })
   assert.equal(again.statusCode, 200)
 })
 
@@ -113,7 +116,7 @@ test('a failing CLI marks the run failed and keeps stderr in the log', { skip },
   const run = await waitForRun((await startRun(task.id)).id)
   assert.equal(run.status, 'failed')
   assert.ok(branchExists(run.branch), 'branch kept even on failure')
-  const logs = (await app.inject({ method: 'GET', url: `/api/runs/${run.id}/logs` })).json()
+  const logs = (await inject({ method: 'GET', url: `/api/runs/${run.id}/logs` })).json()
   assert.ok(logs.some(l => l.type === 'error' && l.content.includes('boom')))
 })
 
@@ -124,7 +127,7 @@ test('a missing claude binary marks the run failed instead of crashing', { skip 
     const task = await createTask({ title: 'No binary' })
     const run = await waitForRun((await startRun(task.id)).id)
     assert.equal(run.status, 'failed')
-    const logs = (await app.inject({ method: 'GET', url: `/api/runs/${run.id}/logs` })).json()
+    const logs = (await inject({ method: 'GET', url: `/api/runs/${run.id}/logs` })).json()
     assert.ok(logs.some(l => l.type === 'error' && l.content.startsWith('Failed to start')))
   } finally {
     process.env.CLAUDE_BIN = saved
@@ -132,8 +135,8 @@ test('a missing claude binary marks the run failed instead of crashing', { skip 
 })
 
 test('invalid permission mode is rejected; cleanup errors are reported', { skip }, async () => {
-  const bad = await app.inject({ method: 'POST', url: '/api/tasks', payload: { title: 'x', prompt: 'y', work_dir: repo, permission_mode: 'yolo' } })
+  const bad = await inject({ method: 'POST', url: '/api/tasks', payload: { title: 'x', prompt: 'y', work_dir: repo, permission_mode: 'yolo' } })
   assert.equal(bad.statusCode, 400)
-  const missing = await app.inject({ method: 'POST', url: '/api/runs/nope/cleanup' })
+  const missing = await inject({ method: 'POST', url: '/api/runs/nope/cleanup' })
   assert.equal(missing.statusCode, 404)
 })
