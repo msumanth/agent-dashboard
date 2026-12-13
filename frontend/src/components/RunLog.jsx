@@ -10,6 +10,8 @@ const TYPE_STYLES = {
   result:      'text-cyan-400 font-semibold',
   raw:         'text-gray-500',
   system:      'text-blue-400',
+  thinking:    'text-gray-500 italic',
+  tool_error:  'text-orange-400',
 }
 
 const TYPE_PREFIX = {
@@ -17,6 +19,9 @@ const TYPE_PREFIX = {
   tool_result: '✓ result: ',
   error:       '✗ error: ',
   result:      '→ ',
+  tool_error:  '✗ tool error: ',
+  system:      '⚙ ',
+  thinking:    '… ',
   text:        '',
   raw:         '',
 }
