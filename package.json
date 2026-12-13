@@ -1,10 +1,14 @@
 {
   "name": "agent-taskboard",
   "private": true,
-  "workspaces": ["backend", "frontend"],
+  "workspaces": [
+    "backend",
+    "frontend"
+  ],
   "scripts": {
     "dev": "concurrently \"npm run dev --workspace=backend\" \"npm run dev --workspace=frontend\"",
-    "install:all": "npm install"
+    "install:all": "npm install",
+    "test": "npm test --workspace=backend"
   },
   "devDependencies": {
     "concurrently": "^9.1.0"

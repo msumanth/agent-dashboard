@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "node --watch --experimental-sqlite src/index.js",
-    "start": "node --experimental-sqlite src/index.js"
+    "start": "node --experimental-sqlite src/index.js",
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\""
   },
   "dependencies": {
     "fastify": "^5.2.1",
