@@ -66,7 +66,9 @@ backend/
     ws.js          WebSocket server (loopback, Host/Origin checks)
     security.js    allowed Host / Origin rules
     db.js          SQLite schema via node:sqlite, migrations, stale-run recovery
-    agents.js      claude CLI process management
+    agents.js      run lifecycle (worktree, events -> DB/WebSocket, stop, cleanup)
+    session/
+      claudeCli.js   ClaudeCliSession: runs the claude CLI, normalized events, resume
     streamParser.js  stream-json -> log entries
     worktree.js    git worktree create / finalize / branch cleanup per run
     routes/
@@ -77,7 +79,7 @@ backend/
 
 ```
 Task   — title, prompt, work_dir, git_repo, allowed_tools, max_turns, permission_mode
-Run    — task_id, pid, status, worktree_path, branch, branch_deleted_at, started_at, ended_at
+Run    — task_id, pid, status, worktree_path, branch, branch_deleted_at, claude_session_id, started_at, ended_at
 Log    — run_id, type (system/text/thinking/tool_use/tool_result/tool_error/error/result/raw), content, ts
 ```
 

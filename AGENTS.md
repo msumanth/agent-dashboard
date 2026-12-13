@@ -15,7 +15,9 @@ backend/src/
   ws.js            createWsServer(): loopback WebSocket with Host/Origin checks
   security.js      the allowed Host / Origin rules shared by both servers
   db.js            node:sqlite schema, additive migrations, reconcileStaleRuns()
-  agents.js        run lifecycle: spawn claude, stream, finish, stop, cleanup
+  agents.js        run lifecycle: worktree, session events -> DB/WebSocket, stop, cleanup
+  session/claudeCli.js  ClaudeCliSession: the only code that knows `claude` CLI flags and output;
+                   start / resume / abort / subscribe to normalized events
   streamParser.js  pure: stream-json event -> [{ type, content }] log entries
   worktree.js      git worktree create / finalize (commit leftovers, keep branch) / delete branch
   routes/tasks.js  REST endpoints
@@ -36,6 +38,7 @@ frontend/src/      React + Vite + Tailwind UI
 - **Agents' work is kept.** A finished run's changes stay on its `agent/...` branch; only an explicit cleanup deletes it.
 - **Schema changes are additive** (`addColumn` in `db.js`), so existing `backend/data/taskboard.db` files keep working.
 - **Never interpret natural language with code.** Parse typed fields (stream-json, API payloads) only.
+- **Talk to Claude through the session.** Spawning `claude` or reading its raw output belongs in `session/claudeCli.js` only; the rest of the backend consumes its normalized events.
 - **Tests use the fake CLI.** Set `CLAUDE_BIN` and `TASKBOARD_DB=:memory:`; never start a real `claude` from a test.
 
 ## Environment variables

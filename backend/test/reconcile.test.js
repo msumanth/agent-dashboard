@@ -39,4 +39,5 @@ test('migrations add the new columns', () => {
   const cols = table => db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name)
   assert.ok(cols('tasks').includes('permission_mode'))
   assert.ok(cols('runs').includes('branch_deleted_at'))
+  assert.ok(cols('runs').includes('claude_session_id'))
 })
