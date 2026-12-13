@@ -2,13 +2,21 @@ import { useState, useEffect } from 'react'
 
 const COMMON_TOOLS = ['Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'WebSearch', 'WebFetch']
 
+const PERMISSION_MODES = [
+  { value: 'default',           label: 'default — tools needing approval are denied' },
+  { value: 'acceptEdits',       label: 'acceptEdits — file edits allowed automatically' },
+  { value: 'bypassPermissions', label: 'bypassPermissions — every tool allowed (use with care)' },
+  { value: 'plan',              label: 'plan — read-only planning, no changes' },
+]
+
 const EMPTY = {
   title: '',
   prompt: '',
   work_dir: '',
   git_repo: '',
   allowed_tools: [],
-  max_turns: 20
+  max_turns: 20,
+  permission_mode: 'default'
 }
 
 export function TaskForm({ task, onSave, onCancel }) {
@@ -23,7 +31,8 @@ export function TaskForm({ task, onSave, onCancel }) {
         work_dir: task.work_dir || '',
         git_repo: task.git_repo || '',
         allowed_tools: task.allowed_tools || [],
-        max_turns: task.max_turns ?? 20
+        max_turns: task.max_turns ?? 20,
+        permission_mode: task.permission_mode || 'default'
       })
     } else {
       setForm(EMPTY)
@@ -112,9 +121,26 @@ export function TaskForm({ task, onSave, onCancel }) {
             </button>
           ))}
           <span className="text-xs text-gray-600 self-center ml-1">
-            {form.allowed_tools.length === 0 ? '(all tools allowed)' : `${form.allowed_tools.length} selected`}
+            {form.allowed_tools.length === 0 ? '(none pre-approved)' : `${form.allowed_tools.length} pre-approved`}
           </span>
         </div>
+        <p className="text-xs text-gray-600 mt-1">
+          Runs are headless, so nobody can approve a tool mid-run. Tools that need permission
+          (Bash, Edit, Write, web) are denied unless selected here or allowed by the permission mode.
+        </p>
+      </div>
+
+      <div>
+        <label className="block text-xs text-gray-400 mb-1">Permission Mode</label>
+        <select
+          className="bg-gray-900 border border-gray-700 rounded px-3 py-2 text-sm font-mono focus:outline-none focus:border-blue-500"
+          value={form.permission_mode}
+          onChange={e => set('permission_mode', e.target.value)}
+        >
+          {PERMISSION_MODES.map(m => (
+            <option key={m.value} value={m.value}>{m.label}</option>
+          ))}
+        </select>
       </div>
 
       <div>
