@@ -1,37 +1,16 @@
-import Fastify from 'fastify'
 import { WebSocketServer } from 'ws'
-import { createServer } from 'http'
-import { getDb } from './db.js'
-import taskRoutes from './routes/tasks.js'
+import { getDb, reconcileStaleRuns } from './db.js'
+import { buildApp } from './app.js'
 import { subscribeToRun, unsubscribeFromRun, getActiveRuns } from './agents.js'
 
 const PORT = process.env.PORT || 3001
 
-const app = Fastify({ logger: { level: 'warn' } })
-
-// CORS for local dev
-app.addHook('onRequest', (req, reply, done) => {
-  reply.header('Access-Control-Allow-Origin', 'http://localhost:5173')
-  reply.header('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS')
-  reply.header('Access-Control-Allow-Headers', 'Content-Type')
-  if (req.method === 'OPTIONS') {
-    reply.code(204).send()
-    return
-  }
-  done()
-})
-
-app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
-  try { done(null, JSON.parse(body)) } catch (e) { done(e) }
-})
-
-await app.register(taskRoutes)
-
-// Initialize DB on startup
+// Initialize DB on startup, then fail any runs a previous process left behind
 getDb()
+const stale = reconcileStaleRuns()
+if (stale.length) console.log(`Marked ${stale.length} stale run(s) as failed`)
 
-// HTTP server shared with WebSocket
-const server = createServer(app.server ? undefined : (req, res) => app.routing(req, res))
+const app = await buildApp()
 
 const wss = new WebSocketServer({ port: 3002 })
 

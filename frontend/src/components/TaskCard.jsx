@@ -21,6 +21,21 @@ export function TaskCard({ task, onEdit, onDelete, onRefresh }) {
     }
   })
 
+  const [cleaningUp, setCleaningUp] = useState(null)
+
+  const handleCleanup = async (run) => {
+    if (!confirm(`Delete branch ${run.branch}? Any work on it that is not merged elsewhere will be lost.`)) return
+    setCleaningUp(run.id)
+    try {
+      await api.cleanupRun(run.id)
+      onRefresh()
+    } catch (err) {
+      alert(`Failed to clean up: ${err.message}`)
+    } finally {
+      setCleaningUp(null)
+    }
+  }
+
   const latestStatus = activeRun?.status || 'idle'
   const isRunning = activeRun?.status === 'running'
 
@@ -132,18 +147,43 @@ export function TaskCard({ task, onEdit, onDelete, onRefresh }) {
             <>
               <p className="text-xs text-gray-600 font-mono mt-3 mb-1">RUN HISTORY</p>
               <div className="space-y-1">
-                {task.runs.slice(0, 5).map(r => (
-                  <button
-                    key={r.id}
-                    onClick={() => { setActiveRun(r); setShowLog(true) }}
-                    className={`w-full flex items-center gap-2 text-xs font-mono px-2 py-1 rounded text-left transition-colors ${
-                      activeRun?.id === r.id ? 'bg-gray-800' : 'hover:bg-gray-800/50'
-                    }`}
-                  >
-                    <StatusBadge status={r.status} />
-                    <span className="text-gray-500">{r.id.slice(0, 8)}</span>
-                    <span className="text-gray-600">{r.started_at?.slice(0, 16) || r.created_at?.slice(0, 16)}</span>
-                  </button>
+                {task.runs.slice(0, 5).map(r => {
+                  const canCleanup = r.branch && !r.branch_deleted_at && r.status !== 'running' && r.status !== 'pending'
+                  return (
+                    <div
+                      key={r.id}
+                      className={`flex items-center gap-2 text-xs font-mono px-2 py-1 rounded transition-colors ${
+                        activeRun?.id === r.id ? 'bg-gray-800' : 'hover:bg-gray-800/50'
+                      }`}
+                    >
+                      <button
+                        onClick={() => { setActiveRun(r); setShowLog(true) }}
+                        className="flex-1 min-w-0 flex items-center gap-2 text-left"
+                      >
+                        <StatusBadge status={r.status} />
+                        <span className="text-gray-500">{r.id.slice(0, 8)}</span>
+                        <span className="text-gray-600">{r.started_at?.slice(0, 16) || r.created_at?.slice(0, 16)}</span>
+                        {r.branch && (
+                          <span
+                            className={`truncate ${r.branch_deleted_at ? 'text-gray-700 line-through' : 'text-purple-400/70'}`}
+                            title={r.branch_deleted_at ? 'Branch deleted' : 'Branch with this run\'s work'}
+                          >
+                            {r.branch}
+                          </span>
+                        )}
+                      </button>
+                      {canCleanup && (
+                        <button
+                          onClick={() => handleCleanup(r)}
+                          disabled={cleaningUp === r.id}
+                          className="shrink-0 px-2 py-0.5 bg-gray-800 text-gray-400 border border-gray-700 hover:text-red-400 hover:border-red-800 rounded disabled:opacity-50"
+                        >
+                          {cleaningUp === r.id ? 'Cleaning...' : 'Clean up branch'}
+                        </button>
+                      )}
+                    </div>
+                  )
+                })}
                 ))}
               </div>
             </>

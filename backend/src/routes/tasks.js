@@ -1,6 +1,10 @@
 import { v4 as uuidv4 } from 'uuid'
 import { getDb } from '../db.js'
-import { startRun, stopRun } from '../agents.js'
+import { startRun, stopRun, cleanupRun, getRunLogs, PERMISSION_MODES } from '../agents.js'
+
+function invalidPermissionMode(mode) {
+  return mode !== undefined && mode !== null && !PERMISSION_MODES.includes(mode)
+}
 
 export default async function taskRoutes(app) {
 
@@ -38,16 +42,19 @@ export default async function taskRoutes(app) {
 
   // Create task
   app.post('/api/tasks', async (req, reply) => {
-    const { title, prompt, work_dir, git_repo, allowed_tools = [], max_turns = 20 } = req.body
+    const { title, prompt, work_dir, git_repo, allowed_tools = [], max_turns = 20, permission_mode = 'default' } = req.body
     if (!title || !prompt || !work_dir) {
       return reply.code(400).send({ error: 'title, prompt, work_dir are required' })
+    }
+    if (invalidPermissionMode(permission_mode)) {
+      return reply.code(400).send({ error: `permission_mode must be one of ${PERMISSION_MODES.join(', ')}` })
     }
     const db = getDb()
     const id = uuidv4()
     db.prepare(`
-      INSERT INTO tasks (id, title, prompt, work_dir, git_repo, allowed_tools, max_turns)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(id, title, prompt, work_dir, git_repo || null, JSON.stringify(allowed_tools), max_turns)
+      INSERT INTO tasks (id, title, prompt, work_dir, git_repo, allowed_tools, max_turns, permission_mode)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, title, prompt, work_dir, git_repo || null, JSON.stringify(allowed_tools), max_turns, permission_mode || 'default')
     return db.prepare('SELECT * FROM tasks WHERE id = ?').get(id)
   })
 
@@ -57,10 +64,13 @@ export default async function taskRoutes(app) {
     const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id)
     if (!task) return reply.code(404).send({ error: 'Not found' })
 
-    const { title, prompt, work_dir, git_repo, allowed_tools, max_turns } = req.body
+    const { title, prompt, work_dir, git_repo, allowed_tools, max_turns, permission_mode } = req.body
+    if (invalidPermissionMode(permission_mode)) {
+      return reply.code(400).send({ error: `permission_mode must be one of ${PERMISSION_MODES.join(', ')}` })
+    }
     db.prepare(`
       UPDATE tasks SET
-        title=?, prompt=?, work_dir=?, git_repo=?, allowed_tools=?, max_turns=?,
+        title=?, prompt=?, work_dir=?, git_repo=?, allowed_tools=?, max_turns=?, permission_mode=?,
         updated_at=datetime('now')
       WHERE id=?
     `).run(
@@ -70,6 +80,7 @@ export default async function taskRoutes(app) {
       git_repo ?? task.git_repo,
       allowed_tools !== undefined ? JSON.stringify(allowed_tools) : task.allowed_tools,
       max_turns ?? task.max_turns,
+      permission_mode ?? task.permission_mode ?? 'default',
       task.id
     )
     return db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id)
@@ -110,9 +121,17 @@ export default async function taskRoutes(app) {
     return { ok: true }
   })
 
+  // Delete a finished run's branch (the branch is kept when the run ends)
+  app.post('/api/runs/:runId/cleanup', async (req, reply) => {
+    try {
+      return await cleanupRun(req.params.runId)
+    } catch (err) {
+      return reply.code(err.statusCode || 500).send({ error: err.message })
+    }
+  })
+
   // Get run logs
   app.get('/api/runs/:runId/logs', async (req) => {
-    const { getRunLogs } = await import('../agents.js')
     const offset = parseInt(req.query.offset || '0', 10)
     return getRunLogs(req.params.runId, offset)
   })

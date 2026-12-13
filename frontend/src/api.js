@@ -22,6 +22,7 @@ export const api = {
 
   runTask:  (taskId)             => req('POST',   `/tasks/${taskId}/runs`),
   stopRun:  (runId)              => req('POST',   `/runs/${runId}/stop`),
+  cleanupRun: (runId)            => req('POST',   `/runs/${runId}/cleanup`),
   getRun:   (runId)              => req('GET',    `/runs/${runId}`),
   getLogs:  (runId, offset = 0)  => req('GET',    `/runs/${runId}/logs?offset=${offset}`)
 }
