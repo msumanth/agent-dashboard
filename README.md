@@ -51,7 +51,7 @@ cd frontend && npm run dev
 
 | Service   | URL                      |
 |-----------|--------------------------|
-| UI        | http://localhost:5173    |
+| UI        | http://localhost:5310    |
 | API       | http://127.0.0.1:3001    |
 | WebSocket | ws://127.0.0.1:3002      |
 
@@ -103,6 +103,8 @@ POST   /api/runs/:runId/cleanup    Delete a finished run's branch
 GET    /api/runs/:runId            Get one run
 GET    /api/runs/:runId/logs       Fetch log entries (supports ?offset=N)
 ```
+
+The UI port is 5310 (not Vite's usual 5173, which other projects often hold); set `TASKBOARD_UI_PORT` to change it for both the UI and the backend's allowed origins. Vite uses `strictPort`, so a taken port fails loudly instead of moving.
 
 Both servers listen on 127.0.0.1 only and refuse requests whose `Host` is not `localhost`/`127.0.0.1` on their port, or whose `Origin` is not the UI (`TASKBOARD_UI_ORIGINS`). WebSocket connections must come from the UI origin.
 

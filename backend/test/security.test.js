@@ -4,12 +4,13 @@ import WebSocket from 'ws'
 
 process.env.TASKBOARD_DB = ':memory:'
 delete process.env.TASKBOARD_UI_ORIGINS
+delete process.env.TASKBOARD_UI_PORT
 
-const { isAllowedHost, isAllowedOrigin } = await import('../src/security.js')
+const { isAllowedHost, isAllowedOrigin, uiOrigins } = await import('../src/security.js')
 const { buildApp } = await import('../src/app.js')
 const { createWsServer } = await import('../src/ws.js')
 
-const UI = 'http://localhost:5173'
+const UI = 'http://localhost:5310'
 
 test('isAllowedHost accepts only loopback names on the expected port', () => {
   for (const h of ['127.0.0.1:3001', 'localhost:3001', 'LOCALHOST:3001', '[::1]:3001']) {
@@ -21,12 +22,23 @@ test('isAllowedHost accepts only loopback names on the expected port', () => {
 })
 
 test('isAllowedOrigin accepts only the UI origins', () => {
-  assert.equal(isAllowedOrigin('http://localhost:5173'), true)
-  assert.equal(isAllowedOrigin('http://127.0.0.1:5173'), true)
-  for (const o of [undefined, '', 'null', 'http://localhost:3000', 'https://localhost:5173', 'http://evil.example.com']) {
+  assert.equal(isAllowedOrigin('http://localhost:5310'), true)
+  assert.equal(isAllowedOrigin('http://127.0.0.1:5310'), true)
+  // 5173 (Vite's usual port) is often another project's dev server
+  for (const o of [undefined, '', 'null', 'http://localhost:5173', 'http://localhost:3000', 'https://localhost:5310', 'http://evil.example.com']) {
     assert.equal(isAllowedOrigin(o), false, String(o))
   }
   assert.equal(isAllowedOrigin('https://ui.test', ['https://ui.test']), true)
+})
+
+test('UI origins follow TASKBOARD_UI_PORT, and TASKBOARD_UI_ORIGINS replaces them', () => {
+  assert.deepEqual(uiOrigins(), ['http://localhost:5310', 'http://127.0.0.1:5310'])
+  process.env.TASKBOARD_UI_PORT = '6000'
+  assert.deepEqual(uiOrigins(), ['http://localhost:6000', 'http://127.0.0.1:6000'])
+  process.env.TASKBOARD_UI_ORIGINS = 'https://ui.test'
+  assert.deepEqual(uiOrigins(), ['https://ui.test'])
+  delete process.env.TASKBOARD_UI_PORT
+  delete process.env.TASKBOARD_UI_ORIGINS
 })
 
 // --- HTTP ---
@@ -43,7 +55,7 @@ test('HTTP: loopback Host is served', async () => {
 })
 
 test('HTTP: foreign or wrong-port Host is refused (DNS rebinding)', async () => {
-  for (const host of ['evil.example.com:3001', 'localhost:5173', '127.0.0.1:80']) {
+  for (const host of ['evil.example.com:3001', 'localhost:5310', '127.0.0.1:80']) {
     const res = await get({ host })
     assert.equal(res.statusCode, 403, host)
     assert.match(res.json().error, /Host not allowed/)
@@ -92,7 +104,7 @@ test('WS: listens on loopback only', () => {
 
 test('WS: the UI origin on a loopback Host connects', async () => {
   assert.equal(await connect(), 'open')
-  assert.equal(await connect({ host: `localhost:${wsPort}`, origin: 'http://127.0.0.1:5173' }), 'open')
+  assert.equal(await connect({ host: `localhost:${wsPort}`, origin: 'http://127.0.0.1:5310' }), 'open')
 })
 
 test('WS: other origins and missing Origin are refused', async () => {

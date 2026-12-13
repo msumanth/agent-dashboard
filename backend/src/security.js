@@ -7,13 +7,23 @@
 
 const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]']
 
-export const DEFAULT_UI_ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173']
+// Not Vite's usual 5173, which other projects' dev servers tend to hold.
+export const DEFAULT_UI_PORT = 5310
 
-/** UI origins allowed to call the backend. TASKBOARD_UI_ORIGINS (comma-separated) overrides. */
+/** Port the UI dev server runs on (TASKBOARD_UI_PORT, shared with vite.config.js). */
+export function uiPort() {
+  return Number(process.env.TASKBOARD_UI_PORT) || DEFAULT_UI_PORT
+}
+
+/**
+ * UI origins allowed to call the backend: localhost and 127.0.0.1 on the UI
+ * port. TASKBOARD_UI_ORIGINS (comma-separated) replaces the list entirely.
+ */
 export function uiOrigins() {
   const fromEnv = process.env.TASKBOARD_UI_ORIGINS
-  if (!fromEnv) return DEFAULT_UI_ORIGINS
-  return fromEnv.split(',').map(s => s.trim()).filter(Boolean)
+  if (fromEnv) return fromEnv.split(',').map(s => s.trim()).filter(Boolean)
+  const port = uiPort()
+  return [`http://localhost:${port}`, `http://127.0.0.1:${port}`]
 }
 
 /** True if a Host header names this machine's loopback address on the expected port. */

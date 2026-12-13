@@ -26,13 +26,13 @@ frontend/src/      React + Vite + Tailwind UI
 ## Run and check
 
 - `npm install` at the root (npm workspaces: `backend`, `frontend`).
-- `npm run dev` starts both; UI at http://localhost:5173 (Vite proxies `/api` to the backend).
+- `npm run dev` starts both; UI at http://localhost:5310 (Vite proxies `/api` to the backend; `strictPort`, so a taken port fails instead of moving).
 - `npm test` runs the backend suite. Use it, not a bare `node --test`, which would also execute `test/fixtures/fake-claude.mjs`.
 - `npm run build --workspace=frontend` must pass before a PR.
 
 ## Rules that no check enforces
 
-- **Local only.** Both servers bind 127.0.0.1 and refuse foreign `Host` headers and non-UI `Origin`s (`backend/src/security.js`). Do not loosen this; a new UI origin goes in `TASKBOARD_UI_ORIGINS`.
+- **Local only.** Both servers bind 127.0.0.1 and refuse foreign `Host` headers and non-UI `Origin`s (`backend/src/security.js`). Do not loosen this; change the UI port with `TASKBOARD_UI_PORT`, or list other origins in `TASKBOARD_UI_ORIGINS`.
 - **Agents' work is kept.** A finished run's changes stay on its `agent/...` branch; only an explicit cleanup deletes it.
 - **Schema changes are additive** (`addColumn` in `db.js`), so existing `backend/data/taskboard.db` files keep working.
 - **Never interpret natural language with code.** Parse typed fields (stream-json, API payloads) only.
@@ -45,5 +45,6 @@ frontend/src/      React + Vite + Tailwind UI
 | `PORT` | 3001 | API port |
 | `WS_PORT` | 3002 | WebSocket port |
 | `TASKBOARD_DB` | `backend/data/taskboard.db` | SQLite path (`:memory:` in tests) |
-| `TASKBOARD_UI_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Origins allowed to call the backend |
+| `TASKBOARD_UI_PORT` | 5310 | UI dev server port; also sets the default allowed origins |
+| `TASKBOARD_UI_ORIGINS` | `http://localhost:<UI port>,http://127.0.0.1:<UI port>` | Replaces the allowed origins list |
 | `CLAUDE_BIN` | `claude` | Claude Code binary to run |
