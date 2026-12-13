@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Spawn / create_task intent",
+  "description": "Structured intent the orchestrator passes; the host renders the worker's brief from it with a fixed template. The captain's verbatim words come before the goal and outrank everything below.",
+  "type": "object",
+  "required": ["goal"],
+  "properties": {
+    "title": { "type": "string", "maxLength": 64, "description": "What this task does, not its place in a plan. e.g. 'Ship the bridge to alpha'." },
+    "goal": { "type": "string" },
+    "user_words": { "type": "string", "description": "Only the captain's words for this task or the ask it is a step of. Omit when you started it on your own." },
+    "repo_id": { "type": "string", "description": "Unknown ids are refused loudly, never defaulted." },
+    "parent": { "type": "string" },
+    "basis": { "type": "string", "description": "Task whose answer this builds on." },
+    "start_after": { "type": "array", "items": { "type": "string" }, "description": "blocks links: this waits until each is done." },
+    "start_policy": { "enum": ["when-ready", "on-request"] },
+    "constraints": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          { "type": "object", "required": ["kind", "text"], "properties": { "kind": { "const": "free" }, "text": { "type": "string", "description": "Printed verbatim, e.g. a runbook step line." } } },
+          { "type": "object", "required": ["kind"], "properties": { "kind": { "enum": ["tests-required", "read-only", "operation"] } } }
+        ]
+      }
+    },
+    "delivery_note": { "type": "string" },
+    "shape": {
+      "type": "object",
+      "properties": {
+        "kind": { "enum": ["plan", "retrieval", "research", "reproduce", "implement", "fix", "chore", "review"] },
+        "internal_step": { "type": "boolean" },
+        "skipped_plan_because": { "type": "string" },
+        "result_schema": { "type": "object", "description": "JSON Schema, object root. The report's result must match." },
+        "branch_from": { "type": "string", "description": "Start the working copy at that task's last commit." },
+        "override_model_id": { "type": "string", "description": "Only when the captain named a model." },
+        "premium_ask": { "type": "boolean" },
+        "requested_intelligence": { "enum": ["low", "medium", "high"] }
+      }
+    }
+  }
+}

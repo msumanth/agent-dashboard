@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Card (emit_card input)",
+  "description": "One card shape. With actions it is a decision (2-3 actions, exactly one default); without actions it is a note (one fact). Nothing declares a kind.",
+  "type": "object",
+  "required": ["id", "title", "body"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*(/[a-z0-9-]+)*$", "description": "Stable, namespaced kebab-case. Emitting the same id revises the open card in place." },
+    "task_id": { "type": "string", "description": "Required for settle effects." },
+    "title": { "type": "string", "description": "Carries the answer." },
+    "body": { "type": "string", "description": "HTML fragment. Decision: one-sentence answer, then evidence, or a working preview. Rendered in a sandboxed iframe." },
+    "expected_revision": { "type": "integer", "description": "When revising someone else's card: the revision you read." },
+    "actions": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "required": ["id", "label"],
+        "properties": {
+          "id": { "type": "string", "description": "A name only; never has semantics." },
+          "label": { "type": "string" },
+          "default": { "type": "boolean", "description": "Exactly one action is the default: the step you would take." },
+          "danger": { "type": "boolean" },
+          "declines": { "const": true, "description": "Your own way to say no; otherwise the app adds Decline." },
+          "effect": {
+            "description": "What the HOST does on click. No effect = the click returns to you as the captain's choice.",
+            "oneOf": [
+              { "type": "object", "required": ["kind", "mode"], "properties": { "kind": { "const": "settle" }, "mode": { "enum": ["merge", "discard"] }, "after": { "enum": ["close", "continue"] }, "confirm": { "type": "boolean" } } },
+              { "type": "object", "required": ["kind", "target"], "properties": { "kind": { "const": "open" }, "target": { "enum": ["settings", "subscriptions", "projects", "browser"] }, "section": { "type": "string" } } }
+            ]
+          },
+          "until": { "type": "object", "description": "Not until: a task's close, a time, an automation event, or the captain's word." }
+        }
+      }
+    }
+  }
+}
