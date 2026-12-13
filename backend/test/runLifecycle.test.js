@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -79,11 +79,11 @@ test('a completed run keeps its branch with the agent\'s work committed', { skip
   assert.deepEqual(args.slice(args.indexOf('--permission-mode'), args.indexOf('--permission-mode') + 2), ['--permission-mode', 'acceptEdits'])
   assert.ok(args.includes('--allowedTools'))
 
-  // Branch kept, leftover change committed, worktree directory removed
+  // Branch kept, leftover change committed, worktree kept for continuing
   assert.ok(branchExists(run.branch), 'branch still exists')
   assert.equal(git('log', '-1', '--format=%s', run.branch), `agent run ${run.id}`)
   assert.equal(git('show', `${run.branch}:hello.txt`), 'hello from the agent')
-  assert.equal(existsSync(run.worktree_path), false, 'worktree directory removed')
+  assert.equal(existsSync(run.worktree_path), true, 'worktree kept')
 
   // Logs are parsed entries, not raw JSON
   const logs = (await inject({ method: 'GET', url: `/api/runs/${run.id}/logs` })).json()
@@ -92,11 +92,15 @@ test('a completed run keeps its branch with the agent\'s work committed', { skip
   assert.ok(logs.some(l => l.type === 'result' && l.content.startsWith('All done')))
   assert.ok(logs.some(l => l.content === `Committed uncommitted changes to ${run.branch}`))
 
-  // Cleanup deletes the branch, and is idempotent
+  // The task prompt opens the log
+  assert.deepEqual({ type: logs[0].type, content: logs[0].content }, { type: 'prompt', content: 'write hello.txt' })
+
+  // Cleanup deletes the branch and the kept worktree, and is idempotent
   const cleaned = await inject({ method: 'POST', url: `/api/runs/${run.id}/cleanup` })
   assert.equal(cleaned.statusCode, 200, cleaned.body)
   assert.ok(cleaned.json().branch_deleted_at)
   assert.equal(branchExists(run.branch), false)
+  assert.equal(existsSync(run.worktree_path), false, 'worktree removed by cleanup')
   const again = await inject({ method: 'POST', url: `/api/runs/${run.id}/cleanup` })
   assert.equal(again.statusCode, 200)
 })
@@ -152,6 +156,131 @@ test('stopping a run aborts the CLI and marks it stopped', { skip }, async () =>
   assert.equal(run.status, 'stopped')
   assert.equal(run.claude_session_id, 'fake-session-1')
   assert.ok(branchExists(run.branch), 'branch kept after stop')
+})
+
+async function continueRun(runId, prompt) {
+  return inject({ method: 'POST', url: `/api/runs/${runId}/continue`, payload: { prompt } })
+}
+
+test('continue resumes the same session in the same worktree as a new turn', { skip }, async () => {
+  process.env.FAKE_CLAUDE_MODE = 'edit'
+  const task = await createTask({ title: 'Steer me', permission_mode: 'acceptEdits' })
+  const first = await waitForRun((await startRun(task.id)).id)
+  assert.equal(first.status, 'completed')
+
+  // The agent's next turn changes the file again
+  writeFileSync(join(first.worktree_path, 'extra.txt'), 'from turn 2\n')
+  const res = await continueRun(first.id, '  now add tests  ')
+  assert.equal(res.statusCode, 200, res.body)
+  assert.equal(res.json().status, 'running')
+  const run = await waitForRun(first.id)
+
+  assert.equal(run.status, 'completed')
+  assert.equal(run.id, first.id, 'same run')
+  assert.equal(run.worktree_path, first.worktree_path, 'same worktree')
+  assert.equal(run.claude_session_id, 'fake-session-1', 'same session')
+
+  const args = JSON.parse(readFileSync(argsFile, 'utf8'))
+  assert.deepEqual(args.slice(0, 2), ['-p', 'now add tests'])
+  assert.deepEqual(args.slice(args.indexOf('--resume'), args.indexOf('--resume') + 2), ['--resume', 'fake-session-1'])
+  assert.ok(args.includes('--permission-mode'), 'task options carry over')
+
+  // One log, two turns, each opened by its prompt
+  const logs = (await inject({ method: 'GET', url: `/api/runs/${run.id}/logs` })).json()
+  assert.deepEqual(logs.filter(l => l.type === 'prompt').map(l => l.content), ['write hello.txt', 'now add tests'])
+  assert.equal(logs.filter(l => l.type === 'result').length, 2)
+
+  // Turn 2's leftover change is committed to the same branch
+  assert.equal(git('show', `${run.branch}:extra.txt`), 'from turn 2')
+})
+
+test('continue recreates a missing worktree at the same path from the branch', { skip }, async () => {
+  process.env.FAKE_CLAUDE_MODE = 'edit'
+  const task = await createTask({ title: 'Recreate' })
+  const first = await waitForRun((await startRun(task.id)).id)
+  git('worktree', 'remove', '--force', first.worktree_path)
+  assert.equal(existsSync(first.worktree_path), false)
+
+  assert.equal((await continueRun(first.id, 'again')).statusCode, 200)
+  const run = await waitForRun(first.id)
+  assert.equal(run.status, 'completed')
+  assert.equal(readFileSync(join(run.worktree_path, 'hello.txt'), 'utf8'), 'hello from the agent\n', 'checked out the branch')
+})
+
+test('continue is refused while running, without a session, after cleanup, or without a prompt', { skip }, async () => {
+  // No session (the CLI failed before reporting one)
+  process.env.FAKE_CLAUDE_MODE = 'fail'
+  const failed = await waitForRun((await startRun((await createTask({ title: 'No session' })).id)).id)
+  const noSession = await continueRun(failed.id, 'x')
+  assert.equal(noSession.statusCode, 400)
+  assert.match(noSession.json().error, /no Claude session/)
+
+  // Running
+  process.env.FAKE_CLAUDE_MODE = 'hang'
+  const running = await startRun((await createTask({ title: 'Busy' })).id)
+  for (let i = 0; i < 100; i++) {
+    if ((await inject({ method: 'GET', url: `/api/runs/${running.id}` })).json().claude_session_id) break
+    await new Promise(r => setTimeout(r, 20))
+  }
+  assert.equal((await continueRun(running.id, 'x')).statusCode, 409)
+  await inject({ method: 'POST', url: `/api/runs/${running.id}/stop` })
+  const stopped = await waitForRun(running.id)
+  assert.equal(stopped.status, 'stopped')
+
+  // Missing prompt
+  assert.equal((await continueRun(stopped.id, '   ')).statusCode, 400)
+
+  // Cleaned up
+  await inject({ method: 'POST', url: `/api/runs/${stopped.id}/cleanup` })
+  const cleaned = await continueRun(stopped.id, 'x')
+  assert.equal(cleaned.statusCode, 409)
+  assert.match(cleaned.json().error, /cleaned up/)
+
+  assert.equal((await continueRun('nope', 'x')).statusCode, 404)
+})
+
+test('a stopped run can be continued', { skip }, async () => {
+  process.env.FAKE_CLAUDE_MODE = 'hang'
+  const started = await startRun((await createTask({ title: 'Stop then go' })).id)
+  for (let i = 0; i < 100; i++) {
+    if ((await inject({ method: 'GET', url: `/api/runs/${started.id}` })).json().claude_session_id) break
+    await new Promise(r => setTimeout(r, 20))
+  }
+  await inject({ method: 'POST', url: `/api/runs/${started.id}/stop` })
+  assert.equal((await waitForRun(started.id)).status, 'stopped')
+
+  process.env.FAKE_CLAUDE_MODE = 'edit'
+  assert.equal((await continueRun(started.id, 'finish up')).statusCode, 200)
+  assert.equal((await waitForRun(started.id)).status, 'completed', 'stopped status does not stick to the next turn')
+})
+
+test('boot sweep removes worktrees of deleted or cleaned-up runs and keeps the rest', { skip }, async () => {
+  process.env.FAKE_CLAUDE_MODE = 'edit'
+  const kept = await waitForRun((await startRun((await createTask({ title: 'Keep' })).id)).id)
+  const cleaned = await waitForRun((await startRun((await createTask({ title: 'Clean' })).id)).id)
+  const orphanTask = await createTask({ title: 'Orphan' })
+  const orphan = await waitForRun((await startRun(orphanTask.id)).id)
+
+  // Cleaned-up run whose folder came back (e.g. a failed removal)
+  await inject({ method: 'POST', url: `/api/runs/${cleaned.id}/cleanup` })
+  git('worktree', 'add', '-b', 'tmp-cleaned', cleaned.worktree_path, 'HEAD')
+  // Orphan: its task (and run row) deleted, with an uncommitted change left behind
+  writeFileSync(join(orphan.worktree_path, 'unsaved.txt'), 'keep me\n')
+  await inject({ method: 'DELETE', url: `/api/tasks/${orphanTask.id}` })
+  // A stray non-worktree folder must never be touched
+  const stray = join(repo, '.worktrees', 'not-a-worktree')
+  mkdirSync(stray, { recursive: true })
+  writeFileSync(join(stray, 'note.txt'), 'x')
+
+  const { sweepStaleWorktrees } = await import('../src/agents.js')
+  const removed = await sweepStaleWorktrees()
+
+  assert.ok(removed.includes(orphan.worktree_path), 'orphan removed')
+  assert.ok(removed.includes(cleaned.worktree_path), 'cleaned-up folder removed')
+  assert.equal(existsSync(kept.worktree_path), true, 'live run kept')
+  assert.equal(existsSync(stray), true, 'stray folder untouched')
+  assert.equal(git('show', `${orphan.branch}:unsaved.txt`), 'keep me', 'orphan changes committed before removal')
+  assert.equal(git('status', '--porcelain', '--untracked-files=no'), '', 'main checkout untouched')
 })
 
 test('invalid permission mode is rejected; cleanup errors are reported', { skip }, async () => {

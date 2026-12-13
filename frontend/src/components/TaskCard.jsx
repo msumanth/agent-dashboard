@@ -24,7 +24,7 @@ export function TaskCard({ task, onEdit, onDelete, onRefresh }) {
   const [cleaningUp, setCleaningUp] = useState(null)
 
   const handleCleanup = async (run) => {
-    if (!confirm(`Delete branch ${run.branch}? Any work on it that is not merged elsewhere will be lost.`)) return
+    if (!confirm(`Delete branch ${run.branch} and its worktree? Any work on it that is not merged elsewhere will be lost, and the run can no longer be continued.`)) return
     setCleaningUp(run.id)
     try {
       await api.cleanupRun(run.id)

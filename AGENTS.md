@@ -15,11 +15,11 @@ backend/src/
   ws.js            createWsServer(): loopback WebSocket with Host/Origin checks
   security.js      the allowed Host / Origin rules shared by both servers
   db.js            node:sqlite schema, additive migrations, reconcileStaleRuns()
-  agents.js        run lifecycle: worktree, session events -> DB/WebSocket, stop, cleanup
+  agents.js        run lifecycle: start / continue (resume) turns, stop, cleanup, boot worktree sweep
   session/claudeCli.js  ClaudeCliSession: the only code that knows `claude` CLI flags and output;
                    start / resume / abort / subscribe to normalized events
   streamParser.js  pure: stream-json event -> [{ type, content }] log entries
-  worktree.js      git worktree create / finalize (commit leftovers, keep branch) / delete branch
+  worktree.js      git worktree create / save (commit leftovers) / recreate / sweep / delete branch
   routes/tasks.js  REST endpoints
 backend/test/      node:test suites; fixtures/ holds stream-json samples and a fake claude
 frontend/src/      React + Vite + Tailwind UI
@@ -35,7 +35,7 @@ frontend/src/      React + Vite + Tailwind UI
 ## Rules that no check enforces
 
 - **Local only.** Both servers bind 127.0.0.1 and refuse foreign `Host` headers and non-UI `Origin`s (`backend/src/security.js`). Do not loosen this; change the UI port with `TASKBOARD_UI_PORT`, or list other origins in `TASKBOARD_UI_ORIGINS`.
-- **Agents' work is kept.** A finished run's changes stay on its `agent/...` branch; only an explicit cleanup deletes it.
+- **Agents' work is kept.** A run's changes stay on its `agent/...` branch and its worktree stays so the run can be continued; only an explicit cleanup deletes them. A run is one conversation: a continue is a new turn on the same run, never a new run.
 - **Schema changes are additive** (`addColumn` in `db.js`), so existing `backend/data/taskboard.db` files keep working.
 - **Never interpret natural language with code.** Parse typed fields (stream-json, API payloads) only.
 - **Talk to Claude through the session.** Spawning `claude` or reading its raw output belongs in `session/claudeCli.js` only; the rest of the backend consumes its normalized events.

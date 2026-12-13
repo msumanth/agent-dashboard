@@ -1,5 +1,5 @@
 import { getDb } from './db.js'
-import { createWorktree, finalizeWorktree, deleteBranch } from './worktree.js'
+import { createWorktree, saveWorktree, ensureWorktree, sweepWorktrees, deleteBranch } from './worktree.js'
 import { ClaudeCliSession, PERMISSION_MODES } from './session/claudeCli.js'
 
 export { PERMISSION_MODES }
@@ -54,6 +54,9 @@ export function getActiveRuns() {
   return [...activeRuns.keys()]
 }
 
+const fail = (statusCode, message) => Object.assign(new Error(message), { statusCode })
+
+/** Start a run's first turn: create its worktree and a new Claude session. */
 export async function startRun(runId) {
   const db = getDb()
 
@@ -79,23 +82,64 @@ export async function startRun(runId) {
   ).run(worktreePath, branch, runId)
 
   const session = new ClaudeCliSession({ cwd: worktreePath, options: sessionOptionsForTask(task) })
+  return runTurn({ runId, task, worktreePath, branch, session, prompt: task.prompt, resume: false })
+}
+
+/**
+ * Continue a finished run: resume its Claude session in the same worktree as
+ * a new turn on the same run, so one run keeps one branch, session and log.
+ * Throws errors with a statusCode for the HTTP layer.
+ */
+export async function continueRun(runId, prompt) {
+  const db = getDb()
+  if (typeof prompt !== 'string' || !prompt.trim()) throw fail(400, 'prompt is required')
+
+  const run = db.prepare('SELECT * FROM runs WHERE id = ?').get(runId)
+  if (!run) throw fail(404, 'Run not found')
+  if (activeRuns.has(runId) || run.status === 'running' || run.status === 'pending') {
+    throw fail(409, 'Run is still active')
+  }
+  if (run.branch_deleted_at) throw fail(409, 'Run was cleaned up; its branch and worktree are gone')
+  if (!run.claude_session_id) throw fail(400, 'Run has no Claude session to continue')
+
+  const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(run.task_id)
+  if (!task) throw fail(404, 'Task not found')
+
+  const worktreePath = run.worktree_path || task.work_dir
+  try {
+    await ensureWorktree(task.work_dir, worktreePath, run.branch)
+  } catch (err) {
+    throw fail(500, err.message)
+  }
+
+  db.prepare(`UPDATE runs SET status='running', pid=NULL, ended_at=NULL WHERE id=?`).run(runId)
+
+  const session = new ClaudeCliSession({
+    cwd: worktreePath,
+    options: sessionOptionsForTask(task),
+    sessionId: run.claude_session_id
+  })
+  return runTurn({ runId, task, worktreePath, branch: run.branch, session, prompt: prompt.trim(), resume: true })
+}
+
+/** Run one turn of a session and keep the run row, log and clients in step. */
+function runTurn({ runId, task, worktreePath, branch, session, prompt, resume }) {
+  const db = getDb()
   activeRuns.set(runId, { session, taskId: task.id, workDir: task.work_dir, worktreePath, branch })
+  emit(runId, { type: 'prompt', content: prompt })
 
   const finish = async ({ code, error: spawnError }) => {
     if (spawnError) {
       emit(runId, { type: 'error', content: `Failed to start ${session.bin}: ${spawnError.message}` })
     }
 
-    // Save the agent's work on its branch before reporting the run as done,
-    // so the branch is complete by the time the UI offers to clean it up.
-    const { committed, error } = await finalizeWorktree(task.work_dir, worktreePath, branch, runId)
-      .catch(err => ({ committed: false, error: err }))
+    // Save the agent's work on its branch before reporting the turn as done.
+    // The worktree stays so the run can be continued; cleanup removes it.
+    const { committed, error } = await saveWorktree(task.work_dir, worktreePath, branch, runId)
     if (committed) emit(runId, { type: 'system', content: `Committed uncommitted changes to ${branch}` })
-    if (error) emit(runId, { type: 'error', content: `Could not save changes to ${branch}; worktree kept at ${worktreePath}: ${error.message}` })
-    else if (branch) emit(runId, { type: 'system', content: `Work kept on branch ${branch}` })
+    if (error) emit(runId, { type: 'error', content: `Could not commit changes to ${branch}; they are still in ${worktreePath}: ${error.message}` })
 
-    const current = db.prepare('SELECT status FROM runs WHERE id=?').get(runId)
-    const finalStatus = current?.status === 'stopped'
+    const finalStatus = activeRuns.get(runId)?.stopRequested
       ? 'stopped'
       : (code === 0 && !spawnError ? 'completed' : 'failed')
 
@@ -125,8 +169,30 @@ export async function startRun(runId) {
     }
   })
 
-  const { pid } = session.start(task.prompt)
+  const { pid } = resume ? session.resume(prompt) : session.start(prompt)
   return { runId, pid }
+}
+
+/**
+ * Boot sweep: remove worktree folders that no run can use any more, i.e.
+ * whose run row is gone (task deleted) or whose branch was cleaned up.
+ * Returns the removed paths.
+ */
+export async function sweepStaleWorktrees() {
+  const db = getDb()
+  const keep = new Set(
+    db.prepare(`SELECT id FROM runs WHERE branch IS NOT NULL AND branch_deleted_at IS NULL`).all().map(r => r.id)
+  )
+  const workDirs = db.prepare(`SELECT DISTINCT work_dir FROM tasks`).all().map(r => r.work_dir)
+  const removed = []
+  for (const workDir of workDirs) {
+    try {
+      removed.push(...await sweepWorktrees(workDir, keep))
+    } catch (err) {
+      console.error(`Worktree sweep failed in ${workDir}: ${err.message}`)
+    }
+  }
+  return removed
 }
 
 function emit(runId, entry) {
@@ -143,8 +209,9 @@ export function stopRun(runId) {
   const run = activeRuns.get(runId)
   if (!run) return false
 
-  const db = getDb()
-  db.prepare(`UPDATE runs SET status='stopped' WHERE id=?`).run(runId)
+  // The run stays 'running' until its process has exited and the turn's
+  // work is committed; finish() then records it as 'stopped'.
+  run.stopRequested = true
   run.session.abort()
   return true
 }
@@ -156,7 +223,6 @@ export function stopRun(runId) {
 export async function cleanupRun(runId) {
   const db = getDb()
   const run = db.prepare(`SELECT r.*, t.work_dir FROM runs r JOIN tasks t ON r.task_id = t.id WHERE r.id = ?`).get(runId)
-  const fail = (statusCode, message) => Object.assign(new Error(message), { statusCode })
   if (!run) throw fail(404, 'Run not found')
   if (activeRuns.has(runId) || run.status === 'running') throw fail(409, 'Run is still active')
   if (!run.branch) throw fail(400, 'Run has no branch')

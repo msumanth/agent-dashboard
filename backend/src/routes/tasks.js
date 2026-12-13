@@ -1,6 +1,6 @@
 import { v4 as uuidv4 } from 'uuid'
 import { getDb } from '../db.js'
-import { startRun, stopRun, cleanupRun, getRunLogs, PERMISSION_MODES } from '../agents.js'
+import { startRun, stopRun, continueRun, cleanupRun, getRunLogs, PERMISSION_MODES } from '../agents.js'
 
 function invalidPermissionMode(mode) {
   return mode !== undefined && mode !== null && !PERMISSION_MODES.includes(mode)
@@ -119,6 +119,16 @@ export default async function taskRoutes(app) {
     const stopped = stopRun(req.params.runId)
     if (!stopped) return reply.code(404).send({ error: 'Run not active' })
     return { ok: true }
+  })
+
+  // Continue a finished run: resume its Claude session as a new turn
+  app.post('/api/runs/:runId/continue', async (req, reply) => {
+    try {
+      await continueRun(req.params.runId, req.body?.prompt)
+    } catch (err) {
+      return reply.code(err.statusCode || 500).send({ error: err.message })
+    }
+    return getDb().prepare('SELECT * FROM runs WHERE id = ?').get(req.params.runId)
   })
 
   // Delete a finished run's branch (the branch is kept when the run ends)

@@ -80,12 +80,12 @@ backend/
 ```
 Task   — title, prompt, work_dir, git_repo, allowed_tools, max_turns, permission_mode
 Run    — task_id, pid, status, worktree_path, branch, branch_deleted_at, claude_session_id, started_at, ended_at
-Log    — run_id, type (system/text/thinking/tool_use/tool_result/tool_error/error/result/raw), content, ts
+Log    — run_id, type (prompt/system/text/thinking/tool_use/tool_result/tool_error/error/result/raw), content, ts
 ```
 
 ### Worktree isolation
 
-Each run creates a branch `agent/<task-name>-<runId>` and a worktree at `<work_dir>/.worktrees/<runId>/`. When the run ends, any uncommitted changes are committed to the branch (`agent run <runId>`) and the worktree folder is removed; the branch is kept until you click **Clean up branch** in the run history (`POST /api/runs/:runId/cleanup`). Falls back to the original directory for non-git folders.
+Each run creates a branch `agent/<task-name>-<runId>` and a worktree at `<work_dir>/.worktrees/<runId>/`. At the end of each turn, any uncommitted changes are committed to the branch (`agent run <runId>`). The branch and worktree are kept so you can **Continue** the run: the box under a finished run's log resumes the same Claude session (`claude --resume`) in the same worktree as a new turn on that run (`POST /api/runs/:runId/continue`). **Clean up branch** in the run history deletes both the branch and the worktree (`POST /api/runs/:runId/cleanup`). At startup the backend removes worktree folders whose run was deleted or cleaned up, committing any leftover changes to their branch first. Falls back to the original directory for non-git folders.
 
 ### Stopping agents
 
@@ -101,7 +101,8 @@ DELETE /api/tasks/:id              Delete task
 
 POST   /api/tasks/:id/runs         Start a new run
 POST   /api/runs/:runId/stop       Stop a running agent
-POST   /api/runs/:runId/cleanup    Delete a finished run's branch
+POST   /api/runs/:runId/continue   Resume a finished run's session: { "prompt": "..." }
+POST   /api/runs/:runId/cleanup    Delete a finished run's branch and worktree
 GET    /api/runs/:runId            Get one run
 GET    /api/runs/:runId/logs       Fetch log entries (supports ?offset=N)
 ```
@@ -120,7 +121,7 @@ Both servers listen on 127.0.0.1 only and refuse requests whose `Host` is not `l
 
 **Server → Client**
 ```json
-{ "type": "log",        "runId": "...", "entry": { "type": "system|text|thinking|tool_use|tool_result|tool_error|error|result|raw", "content": "..." } }
+{ "type": "log",        "runId": "...", "entry": { "type": "prompt|system|text|thinking|tool_use|tool_result|tool_error|error|result|raw", "content": "..." } }
 { "type": "status",     "runId": "...", "status": "running|completed|failed|stopped" }
 { "type": "run_update", "runId": "...", "status": "..." }
 { "type": "active_runs", "runs": ["runId", ...] }
