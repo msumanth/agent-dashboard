@@ -1,6 +1,11 @@
 import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'fs'
 import { dirname, join } from 'path'
+import { randomUUID } from 'crypto'
+import { migratedTaskStatus } from './tasks/policy.js'
+
+// PRAGMA user_version: 0 = before tasks had a lifecycle, 1 = templates + task lifecycle
+const SCHEMA_VERSION = 1
 
 let db
 
@@ -21,8 +26,27 @@ export function getDb() {
   if (path !== ':memory:') db.exec(`PRAGMA journal_mode = WAL`)
   db.exec(`PRAGMA foreign_keys = ON`)
 
+  backupBeforeDataMigration(db, path)
   migrate(db)
   return db
+}
+
+/**
+ * Before the one-time data migration touches a database that holds data,
+ * copy it to data/backups/ (VACUUM INTO gives a consistent copy, WAL included).
+ */
+function backupBeforeDataMigration(db, path) {
+  if (path === ':memory:') return
+  if (db.prepare('PRAGMA user_version').get().user_version >= SCHEMA_VERSION) return
+  const hasTasks = db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='tasks'`).get()
+  if (!hasTasks || !db.prepare('SELECT 1 FROM tasks LIMIT 1').get()) return
+
+  const dir = join(dirname(path), 'backups')
+  mkdirSync(dir, { recursive: true })
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const target = join(dir, `taskboard-v0-before-migration-${stamp}.db`)
+  db.exec(`VACUUM INTO '${target.replace(/'/g, "''")}'`)
+  console.log(`Backed up the database to ${target} before migrating it`)
 }
 
 /** Close and forget the cached connection (tests only). */
@@ -86,6 +110,97 @@ function migrate(db) {
   addColumn(db, 'tasks', 'permission_mode', `TEXT DEFAULT 'default'`)
   addColumn(db, 'runs', 'branch_deleted_at', 'TEXT')
   addColumn(db, 'runs', 'claude_session_id', 'TEXT')
+
+  // --- v1: templates, task lifecycle, timeline, links ---
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS templates (
+      id              TEXT PRIMARY KEY,
+      title           TEXT NOT NULL,
+      prompt          TEXT NOT NULL,
+      work_dir        TEXT NOT NULL,
+      git_repo        TEXT,
+      allowed_tools   TEXT,
+      max_turns       INTEGER DEFAULT 20,
+      permission_mode TEXT DEFAULT 'default',
+      created_at      TEXT DEFAULT (datetime('now')),
+      updated_at      TEXT DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS task_events (
+      seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+      task_id      TEXT NOT NULL,
+      at           TEXT DEFAULT (datetime('now')),
+      actor        TEXT NOT NULL,
+      type         TEXT NOT NULL,
+      payload_json TEXT,
+      FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS task_links (
+      src  TEXT NOT NULL,
+      dst  TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      PRIMARY KEY (src, dst, kind),
+      FOREIGN KEY (src) REFERENCES tasks(id) ON DELETE CASCADE,
+      FOREIGN KEY (dst) REFERENCES tasks(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id);
+  `)
+  // Task rows are now units of work; their settings are a snapshot of the template
+  addColumn(db, 'tasks', 'template_id', 'TEXT')
+  addColumn(db, 'tasks', 'status', `TEXT DEFAULT 'open'`)
+  addColumn(db, 'tasks', 'closed_reason', 'TEXT')
+  addColumn(db, 'tasks', 'parent_id', 'TEXT')
+  addColumn(db, 'tasks', 'start_policy', `TEXT DEFAULT 'on-request'`)
+  addColumn(db, 'tasks', 'branch_from', 'TEXT')
+  addColumn(db, 'tasks', 'closed_at', 'TEXT')
+
+  if (db.prepare('PRAGMA user_version').get().user_version < 1) migrateTasksToTemplates(db)
+}
+
+/**
+ * One-time move (v0 -> v1). Before v1 a task row was a saved prompt that ran
+ * many times. Now: every such row becomes a template (same id), every run
+ * becomes its own task made from that template, and the old rows go.
+ * Runs, logs, branches and worktrees are untouched apart from runs.task_id.
+ */
+function migrateTasksToTemplates(db) {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const oldTasks = db.prepare('SELECT * FROM tasks').all()
+    const insertTemplate = db.prepare(`
+      INSERT INTO templates (id, title, prompt, work_dir, git_repo, allowed_tools, max_turns, permission_mode, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    const insertTask = db.prepare(`
+      INSERT INTO tasks (id, title, prompt, work_dir, git_repo, allowed_tools, max_turns, permission_mode,
+                         template_id, status, closed_reason, closed_at, start_policy, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'on-request', ?, datetime('now'))`)
+    const moveRun = db.prepare('UPDATE runs SET task_id = ? WHERE id = ?')
+    const event = db.prepare(`INSERT INTO task_events (task_id, actor, type, payload_json) VALUES (?, 'host', 'migrated', ?)`)
+    const runsOf = db.prepare('SELECT * FROM runs WHERE task_id = ? ORDER BY created_at')
+    const removeOld = db.prepare('DELETE FROM tasks WHERE id = ?')
+
+    for (const t of oldTasks) {
+      insertTemplate.run(t.id, t.title, t.prompt, t.work_dir, t.git_repo, t.allowed_tools, t.max_turns,
+        t.permission_mode || 'default', t.created_at, t.updated_at)
+      for (const run of runsOf.all(t.id)) {
+        const taskId = randomUUID()
+        const { status, closed_reason } = migratedTaskStatus(run)
+        insertTask.run(taskId, t.title, t.prompt, t.work_dir, t.git_repo, t.allowed_tools, t.max_turns,
+          t.permission_mode || 'default', t.id, status, closed_reason,
+          status === 'dropped' ? (run.branch_deleted_at || run.ended_at) : null, run.created_at)
+        moveRun.run(taskId, run.id)
+        event.run(taskId, JSON.stringify({ from_template: t.id, run_id: run.id, run_status: run.status, status }))
+      }
+      removeOld.run(t.id)
+    }
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
+    db.exec('COMMIT')
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
 }
 
 /**

@@ -1,64 +1,99 @@
 import { useState, useEffect, useCallback } from 'react'
 import { api } from './api'
 import { TaskCard } from './components/TaskCard'
+import { TemplateCard } from './components/TemplateCard'
 import { TaskForm } from './components/TaskForm'
-import { StatusBadge } from './components/StatusBadge'
 import { useWsEvent } from './useWebSocket'
 
-export default function App() {
-  const [tasks, setTasks] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [modal, setModal] = useState(null) // null | { mode: 'create' | 'edit', task? }
-  const [filter, setFilter] = useState('all') // all | running | completed | failed
-  const [search, setSearch] = useState('')
-  const [activeCount, setActiveCount] = useState(0)
+const TASK_FILTERS = ['all', 'open', 'active', 'done', 'dropped']
 
-  const loadTasks = useCallback(async () => {
+/** Order tasks so children follow their parent, with their depth. */
+function withChildren(tasks) {
+  const byParent = new Map()
+  const ids = new Set(tasks.map(t => t.id))
+  for (const t of tasks) {
+    const key = t.parent_id && ids.has(t.parent_id) ? t.parent_id : null
+    if (!byParent.has(key)) byParent.set(key, [])
+    byParent.get(key).push(t)
+  }
+  const out = []
+  const walk = (parent, depth) => {
+    for (const t of byParent.get(parent) || []) {
+      out.push({ task: t, depth })
+      walk(t.id, depth + 1)
+    }
+  }
+  walk(null, 0)
+  return out
+}
+
+export default function App() {
+  const [view, setView] = useState('tasks') // tasks | templates
+  const [tasks, setTasks] = useState([])
+  const [templates, setTemplates] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [modal, setModal] = useState(null) // null | { mode: 'create' | 'edit', template? }
+  const [filter, setFilter] = useState('active')
+  const [search, setSearch] = useState('')
+
+  const load = useCallback(async () => {
     try {
-      const data = await api.getTasks()
-      setTasks(data)
-      setActiveCount(data.filter(t => t.runs?.some(r => r.status === 'running')).length)
+      const [t, tpl] = await Promise.all([api.getTasks(), api.getTemplates()])
+      setTasks(t)
+      setTemplates(tpl)
     } catch (err) {
-      console.error('Failed to load tasks:', err)
+      console.error('Failed to load:', err)
     } finally {
       setLoading(false)
     }
   }, [])
 
-  useEffect(() => { loadTasks() }, [loadTasks])
+  useEffect(() => { load() }, [load])
 
-  // Refresh task list on run status changes
-  useWsEvent('run_update', () => {
-    setTasks(prev => {
-      // Trigger lightweight re-render; full refresh handled below
-      return [...prev]
-    })
-    loadTasks()
-  })
+  // Refresh on run status changes
+  useWsEvent('run_update', () => { load() })
 
-  const handleSave = async (form) => {
-    if (modal?.mode === 'edit') {
-      await api.updateTask(modal.task.id, form)
-    } else {
-      await api.createTask(form)
-    }
+  const runningCount = tasks.filter(t => t.activity === 'running').length
+
+  const handleSaveTemplate = async (form) => {
+    if (modal?.mode === 'edit') await api.updateTemplate(modal.template.id, form)
+    else await api.createTemplate(form)
     setModal(null)
-    loadTasks()
+    setView('templates')
+    load()
   }
 
-  const handleDelete = async (id) => {
-    await api.deleteTask(id)
-    loadTasks()
+  const handleRunOnce = async (form) => {
+    await api.createTask({ ...form, start: true })
+    setModal(null)
+    setView('tasks')
+    setFilter('active')
+    load()
   }
 
-  const filtered = tasks.filter(t => {
-    if (search && !t.title.toLowerCase().includes(search.toLowerCase()) &&
-        !t.work_dir.toLowerCase().includes(search.toLowerCase())) return false
-    if (filter === 'running') return t.runs?.some(r => r.status === 'running')
-    if (filter === 'completed') return t.runs?.[0]?.status === 'completed'
-    if (filter === 'failed') return t.runs?.[0]?.status === 'failed'
-    return true
-  })
+  const handleRunTemplate = async (template) => {
+    try {
+      await api.runTemplate(template.id)
+      setView('tasks')
+      setFilter('active')
+      load()
+    } catch (err) {
+      alert(`Failed to start: ${err.message}`)
+    }
+  }
+
+  const openTask = (id) => {
+    setView('tasks')
+    setFilter('all')
+    setSearch('')
+    setTimeout(() => document.getElementById(`task-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50)
+  }
+
+  const q = search.toLowerCase()
+  const matches = x => !q || x.title.toLowerCase().includes(q) || x.work_dir.toLowerCase().includes(q)
+  const visibleTasks = withChildren(tasks.filter(t => matches(t) && (filter === 'all' || t.status === filter)))
+  const visibleTemplates = templates.filter(matches)
+  const counts = Object.fromEntries(TASK_FILTERS.map(f => [f, f === 'all' ? tasks.length : tasks.filter(t => t.status === f).length]))
 
   return (
     <div className="min-h-screen bg-gray-950 font-mono">
@@ -66,43 +101,56 @@ export default function App() {
       <header className="border-b border-gray-800 px-6 py-3 flex items-center gap-4">
         <div className="flex items-center gap-3">
           <span className="text-white font-semibold text-sm">Agent Taskboard</span>
-          {activeCount > 0 && (
+          {runningCount > 0 && (
             <span className="text-xs bg-blue-500/20 text-blue-400 border border-blue-500/30 px-2 py-0.5 rounded animate-pulse">
-              {activeCount} running
+              {runningCount} running
             </span>
           )}
         </div>
 
+        <nav className="flex gap-1">
+          {[['tasks', `Tasks (${tasks.length})`], ['templates', `Templates (${templates.length})`]].map(([v, label]) => (
+            <button
+              key={v}
+              onClick={() => setView(v)}
+              className={`text-xs px-3 py-1.5 rounded transition-colors ${
+                view === v ? 'bg-gray-800 text-white border border-gray-700' : 'text-gray-500 hover:text-gray-300 border border-transparent'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+
         <div className="flex-1 flex items-center gap-2">
           <input
-            className="bg-gray-900 border border-gray-800 rounded px-3 py-1.5 text-xs w-64 focus:outline-none focus:border-gray-600"
-            placeholder="Search tasks..."
+            className="bg-gray-900 border border-gray-800 rounded px-3 py-1.5 text-xs w-56 focus:outline-none focus:border-gray-600"
+            placeholder={view === 'tasks' ? 'Search tasks...' : 'Search templates...'}
             value={search}
             onChange={e => setSearch(e.target.value)}
           />
-
-          <div className="flex gap-1">
-            {['all', 'running', 'completed', 'failed'].map(f => (
-              <button
-                key={f}
-                onClick={() => setFilter(f)}
-                className={`text-xs px-2 py-1 rounded transition-colors ${
-                  filter === f
-                    ? 'bg-gray-700 text-gray-200'
-                    : 'text-gray-500 hover:text-gray-300'
-                }`}
-              >
-                {f}
-              </button>
-            ))}
-          </div>
+          {view === 'tasks' && (
+            <div className="flex gap-1">
+              {TASK_FILTERS.map(f => (
+                <button
+                  key={f}
+                  onClick={() => setFilter(f)}
+                  className={`text-xs px-2 py-1 rounded transition-colors ${
+                    filter === f ? 'bg-gray-700 text-gray-200' : 'text-gray-500 hover:text-gray-300'
+                  }`}
+                >
+                  {f} <span className="text-gray-600">{counts[f]}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         <button
           onClick={() => setModal({ mode: 'create' })}
           className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 rounded text-xs font-mono transition-colors"
         >
-          + New Task
+          + New
         </button>
       </header>
 
@@ -110,29 +158,53 @@ export default function App() {
       <main className="p-6">
         {loading ? (
           <div className="text-gray-600 text-sm">Loading...</div>
-        ) : filtered.length === 0 ? (
+        ) : view === 'tasks' ? (
+          visibleTasks.length === 0 ? (
+            <div className="text-center py-24">
+              <p className="text-gray-600 text-sm mb-4">
+                {tasks.length === 0
+                  ? 'No tasks yet. Run a template, or create a new prompt and run it once.'
+                  : `No ${filter === 'all' ? '' : filter + ' '}tasks${search ? ' match the search' : ''}.`}
+              </p>
+              {tasks.length === 0 && (
+                <button
+                  onClick={() => setModal({ mode: 'create' })}
+                  className="text-xs text-blue-500 hover:text-blue-400 border border-blue-500/30 px-4 py-2 rounded"
+                >
+                  New prompt
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-3 max-w-4xl mx-auto">
+              {visibleTasks.map(({ task, depth }) => (
+                <div key={task.id} id={`task-${task.id}`}>
+                  <TaskCard task={task} depth={depth} onRefresh={load} onOpenTask={openTask} />
+                </div>
+              ))}
+            </div>
+          )
+        ) : visibleTemplates.length === 0 ? (
           <div className="text-center py-24">
-            <p className="text-gray-600 text-sm mb-4">
-              {tasks.length === 0 ? 'No tasks yet.' : 'No tasks match the filter.'}
-            </p>
-            {tasks.length === 0 && (
+            <p className="text-gray-600 text-sm mb-4">{templates.length === 0 ? 'No templates yet.' : 'No templates match the search.'}</p>
+            {templates.length === 0 && (
               <button
                 onClick={() => setModal({ mode: 'create' })}
                 className="text-xs text-blue-500 hover:text-blue-400 border border-blue-500/30 px-4 py-2 rounded"
               >
-                Create your first task
+                Create your first template
               </button>
             )}
           </div>
         ) : (
           <div className="space-y-3 max-w-4xl mx-auto">
-            {filtered.map(task => (
-              <TaskCard
-                key={task.id}
-                task={task}
-                onEdit={t => setModal({ mode: 'edit', task: t })}
-                onDelete={handleDelete}
-                onRefresh={loadTasks}
+            {visibleTemplates.map(t => (
+              <TemplateCard
+                key={t.id}
+                template={t}
+                onRun={handleRunTemplate}
+                onEdit={tpl => setModal({ mode: 'edit', template: tpl })}
+                onDelete={async id => { await api.deleteTemplate(id); load() }}
               />
             ))}
           </div>
@@ -145,14 +217,15 @@ export default function App() {
           <div className="bg-gray-900 border border-gray-700 rounded-lg w-full max-w-2xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between px-6 py-4 border-b border-gray-800">
               <h2 className="font-semibold text-sm">
-                {modal.mode === 'edit' ? 'Edit Task' : 'New Task'}
+                {modal.mode === 'edit' ? 'Edit Template' : 'New Prompt'}
               </h2>
               <button onClick={() => setModal(null)} className="text-gray-500 hover:text-gray-300 text-lg">✕</button>
             </div>
             <div className="p-6">
               <TaskForm
-                task={modal.task}
-                onSave={handleSave}
+                task={modal.template}
+                onSave={handleSaveTemplate}
+                onRunOnce={modal.mode === 'create' ? handleRunOnce : undefined}
                 onCancel={() => setModal(null)}
               />
             </div>

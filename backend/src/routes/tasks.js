@@ -1,120 +1,78 @@
-import { v4 as uuidv4 } from 'uuid'
 import { getDb } from '../db.js'
-import { startRun, stopRun, continueRun, cleanupRun, getRunLogs, PERMISSION_MODES } from '../agents.js'
+import * as tasks from '../tasks/taskService.js'
+import { PERMISSION_MODES } from '../session/claudeCli.js'
+import { startTask, retryTask, stopRun, continueRun, cleanupRun, getRunLogs } from '../agents.js'
 
-function invalidPermissionMode(mode) {
-  return mode !== undefined && mode !== null && !PERMISSION_MODES.includes(mode)
+function handle(fn) {
+  return async (req, reply) => {
+    try {
+      return await fn(req, reply)
+    } catch (err) {
+      return reply.code(err.statusCode || 500).send({ error: err.message })
+    }
+  }
 }
 
 export default async function taskRoutes(app) {
 
-  // List all tasks
-  app.get('/api/tasks', async () => {
-    const db = getDb()
-    const tasks = db.prepare('SELECT * FROM tasks ORDER BY created_at DESC').all()
-    const runs = db.prepare(`
-      SELECT r.*, t.work_dir
-      FROM runs r JOIN tasks t ON r.task_id = t.id
-      ORDER BY r.created_at DESC
-    `).all()
+  // --- Tasks: units of work ---
 
-    const runsByTask = {}
-    for (const r of runs) {
-      if (!runsByTask[r.task_id]) runsByTask[r.task_id] = []
-      runsByTask[r.task_id].push(r)
-    }
-
-    return tasks.map(t => ({
-      ...t,
-      allowed_tools: t.allowed_tools ? JSON.parse(t.allowed_tools) : [],
-      runs: (runsByTask[t.id] || []).slice(0, 10)
-    }))
+  // List tasks; ?status=open,active filters
+  app.get('/api/tasks', async (req) => {
+    const statuses = req.query.status ? String(req.query.status).split(',').filter(Boolean) : undefined
+    return tasks.listTasks({ statuses })
   })
 
-  // Get single task
-  app.get('/api/tasks/:id', async (req, reply) => {
-    const db = getDb()
-    const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id)
-    if (!task) return reply.code(404).send({ error: 'Not found' })
-    const runs = db.prepare('SELECT * FROM runs WHERE task_id = ? ORDER BY created_at DESC').all(task.id)
-    return { ...task, allowed_tools: task.allowed_tools ? JSON.parse(task.allowed_tools) : [], runs }
-  })
+  // One task with its run, links and timeline
+  app.get('/api/tasks/:id', handle(async (req, reply) => {
+    const task = tasks.getTask(req.params.id, { withEvents: true })
+    return task || reply.code(404).send({ error: 'Not found' })
+  }))
 
-  // Create task
-  app.post('/api/tasks', async (req, reply) => {
-    const { title, prompt, work_dir, git_repo, allowed_tools = [], max_turns = 20, permission_mode = 'default' } = req.body
-    if (!title || !prompt || !work_dir) {
-      return reply.code(400).send({ error: 'title, prompt, work_dir are required' })
-    }
-    if (invalidPermissionMode(permission_mode)) {
-      return reply.code(400).send({ error: `permission_mode must be one of ${PERMISSION_MODES.join(', ')}` })
-    }
-    const db = getDb()
-    const id = uuidv4()
-    db.prepare(`
-      INSERT INTO tasks (id, title, prompt, work_dir, git_repo, allowed_tools, max_turns, permission_mode)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, title, prompt, work_dir, git_repo || null, JSON.stringify(allowed_tools), max_turns, permission_mode || 'default')
-    return db.prepare('SELECT * FROM tasks WHERE id = ?').get(id)
-  })
+  app.get('/api/tasks/:id/events', handle(async (req, reply) => {
+    if (!tasks.getTaskRow(req.params.id)) return reply.code(404).send({ error: 'Not found' })
+    return tasks.getEvents(req.params.id)
+  }))
 
-  // Update task
-  app.put('/api/tasks/:id', async (req, reply) => {
-    const db = getDb()
-    const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id)
-    if (!task) return reply.code(404).send({ error: 'Not found' })
-
-    const { title, prompt, work_dir, git_repo, allowed_tools, max_turns, permission_mode } = req.body
-    if (invalidPermissionMode(permission_mode)) {
-      return reply.code(400).send({ error: `permission_mode must be one of ${PERMISSION_MODES.join(', ')}` })
+  // An ad-hoc task (no template). { start: true } starts it at once.
+  app.post('/api/tasks', handle(async (req) => {
+    const { title, prompt, work_dir, git_repo, allowed_tools = [], max_turns = 20, permission_mode = 'default',
+      parent_id = null, start_policy = 'on-request', start = false } = req.body || {}
+    if (permission_mode && !PERMISSION_MODES.includes(permission_mode)) {
+      const err = new Error(`permission_mode must be one of ${PERMISSION_MODES.join(', ')}`)
+      err.statusCode = 400
+      throw err
     }
-    db.prepare(`
-      UPDATE tasks SET
-        title=?, prompt=?, work_dir=?, git_repo=?, allowed_tools=?, max_turns=?, permission_mode=?,
-        updated_at=datetime('now')
-      WHERE id=?
-    `).run(
-      title ?? task.title,
-      prompt ?? task.prompt,
-      work_dir ?? task.work_dir,
-      git_repo ?? task.git_repo,
-      allowed_tools !== undefined ? JSON.stringify(allowed_tools) : task.allowed_tools,
-      max_turns ?? task.max_turns,
-      permission_mode ?? task.permission_mode ?? 'default',
-      task.id
+    const task = tasks.createTask(
+      { title, prompt, work_dir, git_repo, allowed_tools, max_turns, permission_mode },
+      { parentId: parent_id, startPolicy: start_policy }
     )
-    return db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id)
-  })
+    if (start) return startTask(task.id)
+    return { task: tasks.getTask(task.id), run: null }
+  }))
 
-  // Delete task
-  app.delete('/api/tasks/:id', async (req, reply) => {
-    const db = getDb()
-    db.prepare('DELETE FROM tasks WHERE id = ?').run(req.params.id)
+  app.post('/api/tasks/:id/start', handle(async (req) => startTask(req.params.id)))
+
+  app.post('/api/tasks/:id/retry', handle(async (req) => retryTask(req.params.id)))
+
+  app.post('/api/tasks/:id/done', handle(async (req) => {
+    tasks.closeTask(req.params.id, 'done', { reason: 'finished' })
+    return tasks.getTask(req.params.id)
+  }))
+
+  app.post('/api/tasks/:id/drop', handle(async (req) => {
+    tasks.closeTask(req.params.id, 'dropped', { reason: req.body?.reason || 'dropped' })
+    return tasks.getTask(req.params.id)
+  }))
+
+  // Deletes the record (runs and logs too); branches and worktrees stay until swept/cleaned
+  app.delete('/api/tasks/:id', handle(async (req) => {
+    tasks.deleteTask(req.params.id)
     return { ok: true }
-  })
+  }))
 
-  // --- Run management ---
+  // --- Runs: the agent's conversation for a task ---
 
-  // Create a new run for a task (queues it, does not start yet)
-  app.post('/api/tasks/:id/runs', async (req, reply) => {
-    const db = getDb()
-    const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id)
-    if (!task) return reply.code(404).send({ error: 'Task not found' })
-
-    const runId = uuidv4()
-    db.prepare(`INSERT INTO runs (id, task_id, status) VALUES (?, ?, 'pending')`).run(runId, task.id)
-
-    // Start immediately
-    try {
-      await startRun(runId)
-    } catch (err) {
-      return reply.code(500).send({ error: err.message })
-    }
-
-    return db.prepare('SELECT * FROM runs WHERE id = ?').get(runId)
-  })
-
-  // Stop a run
   app.post('/api/runs/:runId/stop', async (req, reply) => {
     const stopped = stopRun(req.params.runId)
     if (!stopped) return reply.code(404).send({ error: 'Run not active' })
@@ -122,34 +80,21 @@ export default async function taskRoutes(app) {
   })
 
   // Continue a finished run: resume its Claude session as a new turn
-  app.post('/api/runs/:runId/continue', async (req, reply) => {
-    try {
-      await continueRun(req.params.runId, req.body?.prompt)
-    } catch (err) {
-      return reply.code(err.statusCode || 500).send({ error: err.message })
-    }
+  app.post('/api/runs/:runId/continue', handle(async (req) => {
+    await continueRun(req.params.runId, req.body?.prompt)
     return getDb().prepare('SELECT * FROM runs WHERE id = ?').get(req.params.runId)
-  })
+  }))
 
-  // Delete a finished run's branch (the branch is kept when the run ends)
-  app.post('/api/runs/:runId/cleanup', async (req, reply) => {
-    try {
-      return await cleanupRun(req.params.runId)
-    } catch (err) {
-      return reply.code(err.statusCode || 500).send({ error: err.message })
-    }
-  })
+  // Delete a finished run's branch and worktree (drops an unfinished task)
+  app.post('/api/runs/:runId/cleanup', handle(async (req) => cleanupRun(req.params.runId)))
 
-  // Get run logs
   app.get('/api/runs/:runId/logs', async (req) => {
     const offset = parseInt(req.query.offset || '0', 10)
     return getRunLogs(req.params.runId, offset)
   })
 
-  // Get single run
   app.get('/api/runs/:runId', async (req, reply) => {
-    const db = getDb()
-    const run = db.prepare('SELECT * FROM runs WHERE id = ?').get(req.params.runId)
+    const run = getDb().prepare('SELECT * FROM runs WHERE id = ?').get(req.params.runId)
     if (!run) return reply.code(404).send({ error: 'Not found' })
     return run
   })

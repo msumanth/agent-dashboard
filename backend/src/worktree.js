@@ -28,10 +28,11 @@ export function sanitizeBranch(name) {
 
 /**
  * Create an isolated git worktree for a run.
+ * The new branch starts at baseRef (default HEAD).
  * Returns { worktreePath, branch }. For a non-git directory the run works in
  * the directory itself and branch is null.
  */
-export async function createWorktree(workDir, runId, taskTitle) {
+export async function createWorktree(workDir, runId, taskTitle, baseRef = 'HEAD') {
   if (!isGitRepo(workDir)) {
     return { worktreePath: workDir, branch: null }
   }
@@ -43,7 +44,7 @@ export async function createWorktree(workDir, runId, taskTitle) {
   const worktreePath = join(worktreesRoot, runId)
 
   try {
-    await git(['worktree', 'add', '-b', branch, worktreePath, 'HEAD'], workDir)
+    await git(['worktree', 'add', '-b', branch, worktreePath, baseRef], workDir)
   } catch (err) {
     throw new Error(`Failed to create worktree: ${err.message}`)
   }

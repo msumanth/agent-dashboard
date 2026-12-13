@@ -1,6 +1,9 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import WebSocket from 'ws'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 process.env.TASKBOARD_DB = ':memory:'
 delete process.env.TASKBOARD_UI_ORIGINS
@@ -110,6 +113,30 @@ test('WS: the UI origin on a loopback Host connects', async () => {
 test('WS: other origins and missing Origin are refused', async () => {
   assert.equal(await connect({ origin: 'http://evil.example.com' }), 403)
   assert.equal(await connect({ origin: null }), 403)
+})
+
+test('WS: every connected client gets run_update, once, without subscribing', async () => {
+  const { startTask } = await import('../src/agents.js')
+  const tasks = await import('../src/tasks/taskService.js')
+  const ws = new WebSocket(`ws://127.0.0.1:${wsPort}`, { origin: UI })
+  const got = []
+  ws.on('message', d => got.push(JSON.parse(d.toString())))
+  await new Promise(r => ws.once('open', r))
+
+  // A task in a fresh temp folder (not a git repo, so no worktree) and a
+  // binary that does not exist: the run fails at once, which still
+  // broadcasts run_update to the list.
+  process.env.CLAUDE_BIN = '/nonexistent/claude'
+  const workDir = mkdtempSync(join(tmpdir(), 'taskboard-ws-'))
+  const t = tasks.createTask({ title: 'x', prompt: 'p', work_dir: workDir })
+  const { run } = await startTask(t.id)
+  for (let i = 0; i < 50 && !got.some(m => m.type === 'run_update' && m.status === 'failed'); i++) {
+    await new Promise(r => setTimeout(r, 20))
+  }
+  ws.close()
+  rmSync(workDir, { recursive: true, force: true })
+  const updates = got.filter(m => m.type === 'run_update' && m.runId === run.id)
+  assert.deepEqual(updates.map(m => m.status), ['running', 'failed'])
 })
 
 test('WS: foreign Host is refused', async () => {

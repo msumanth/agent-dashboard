@@ -14,13 +14,24 @@ async function req(method, path, body) {
 }
 
 export const api = {
-  getTasks: ()                   => req('GET',    '/tasks'),
-  getTask:  (id)                 => req('GET',    `/tasks/${id}`),
+  // Templates: saved prompts
+  getTemplates:   ()             => req('GET',    '/templates'),
+  createTemplate: (data)         => req('POST',   '/templates', data),
+  updateTemplate: (id, data)     => req('PUT',    `/templates/${id}`, data),
+  deleteTemplate: (id)           => req('DELETE', `/templates/${id}`),
+  runTemplate:    (id)           => req('POST',   `/templates/${id}/run`),
+
+  // Tasks: units of work
+  getTasks:   (statuses)         => req('GET',    `/tasks${statuses ? `?status=${statuses.join(',')}` : ''}`),
+  getTask:    (id)               => req('GET',    `/tasks/${id}`),
   createTask: (data)             => req('POST',   '/tasks', data),
-  updateTask: (id, data)         => req('PUT',    `/tasks/${id}`, data),
+  startTask:  (id)               => req('POST',   `/tasks/${id}/start`),
+  retryTask:  (id)               => req('POST',   `/tasks/${id}/retry`),
+  doneTask:   (id)               => req('POST',   `/tasks/${id}/done`),
+  dropTask:   (id)               => req('POST',   `/tasks/${id}/drop`),
   deleteTask: (id)               => req('DELETE', `/tasks/${id}`),
 
-  runTask:  (taskId)             => req('POST',   `/tasks/${taskId}/runs`),
+  // Runs: the agent's conversation for a task
   stopRun:  (runId)              => req('POST',   `/runs/${runId}/stop`),
   cleanupRun: (runId)            => req('POST',   `/runs/${runId}/cleanup`),
   continueRun: (runId, prompt)   => req('POST',   `/runs/${runId}/continue`, { prompt }),

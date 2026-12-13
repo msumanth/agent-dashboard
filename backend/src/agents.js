@@ -1,6 +1,9 @@
-import { getDb } from './db.js'
+import { getDb, reconcileStaleRuns } from './db.js'
 import { createWorktree, saveWorktree, ensureWorktree, sweepWorktrees, deleteBranch } from './worktree.js'
 import { ClaudeCliSession, PERMISSION_MODES } from './session/claudeCli.js'
+import { randomUUID } from 'crypto'
+import * as tasks from './tasks/taskService.js'
+import { RETRY_BASE } from './tasks/policy.js'
 
 export { PERMISSION_MODES }
 
@@ -28,12 +31,21 @@ function broadcast(runId, message) {
   }
 }
 
+// Every connected client, for list-wide updates (run_update)
+const clients = new Set()
+
+export function addClient(ws) {
+  clients.add(ws)
+}
+
+export function removeClient(ws) {
+  clients.delete(ws)
+}
+
 function broadcastAll(message) {
   const payload = JSON.stringify(message)
-  for (const subs of subscribers.values()) {
-    for (const ws of subs) {
-      if (ws.readyState === 1) ws.send(payload)
-    }
+  for (const ws of clients) {
+    if (ws.readyState === 1) ws.send(payload)
   }
 }
 
@@ -56,33 +68,63 @@ export function getActiveRuns() {
 
 const fail = (statusCode, message) => Object.assign(new Error(message), { statusCode })
 
-/** Start a run's first turn: create its worktree and a new Claude session. */
-export async function startRun(runId) {
+/**
+ * Start an open task: create its run, worktree and a new Claude session.
+ * Returns { task, run }. Throws errors with a statusCode for the HTTP layer.
+ */
+export async function startTask(taskId) {
   const db = getDb()
+  const task = tasks.getTaskRow(taskId)
+  if (!task) throw fail(404, 'Task not found')
+  if (task.status !== 'open') throw fail(409, `Task is ${task.status}; only an open task can start`)
 
-  const run = db.prepare('SELECT * FROM runs WHERE id = ?').get(runId)
-  if (!run) throw new Error(`Run ${runId} not found`)
-  if (run.status === 'running') throw new Error(`Run ${runId} already running`)
+  const runId = randomUUID()
+  db.prepare(`INSERT INTO runs (id, task_id, status) VALUES (?, ?, 'pending')`).run(runId, task.id)
 
-  const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(run.task_id)
-  if (!task) throw new Error(`Task not found`)
+  // The branch a retry builds on (policy RETRY_BASE), if it still exists
+  let baseRef = 'HEAD'
+  if (task.branch_from) {
+    const from = db.prepare(`SELECT branch FROM runs WHERE task_id = ? AND branch IS NOT NULL AND branch_deleted_at IS NULL
+                             ORDER BY created_at DESC LIMIT 1`).get(task.branch_from)
+    if (from) baseRef = from.branch
+  }
 
-  // Create isolated worktree
   let worktreePath, branch
   try {
-    ;({ worktreePath, branch } = await createWorktree(task.work_dir, runId, task.title))
+    ;({ worktreePath, branch } = await createWorktree(task.work_dir, runId, task.title, baseRef))
   } catch (err) {
     db.prepare(`UPDATE runs SET status='failed', ended_at=datetime('now') WHERE id=?`).run(runId)
     addLog(runId, 'error', `Worktree creation failed: ${err.message}`)
-    throw err
+    tasks.markStarted(task.id, { runId, branch: null })
+    tasks.recordEvent(task.id, 'host', 'turn_ended', { run_id: runId, status: 'failed', error: err.message })
+    throw fail(500, err.message)
   }
 
   db.prepare(
     `UPDATE runs SET status='running', pid=NULL, worktree_path=?, branch=?, started_at=datetime('now') WHERE id=?`
   ).run(worktreePath, branch, runId)
+  tasks.markStarted(task.id, { runId, branch })
 
   const session = new ClaudeCliSession({ cwd: worktreePath, options: sessionOptionsForTask(task) })
-  return runTurn({ runId, task, worktreePath, branch, session, prompt: task.prompt, resume: false })
+  runTurn({ runId, task, worktreePath, branch, session, prompt: task.prompt, resume: false })
+  return { task: tasks.getTask(task.id), run: db.prepare('SELECT * FROM runs WHERE id = ?').get(runId) }
+}
+
+/**
+ * Retry a task as a new task with the same settings, linked retry-of, and
+ * start it. Where its working copy starts is RETRY_BASE (see tasks/policy.js).
+ */
+export async function retryTask(taskId) {
+  const old = tasks.getTaskRow(taskId)
+  if (!old) throw fail(404, 'Task not found')
+  if (old.status === 'open') throw fail(409, 'Task has not started; start it instead')
+  const created = tasks.createTask(tasks.specOf(old), {
+    templateId: old.template_id,
+    parentId: old.parent_id,
+    retryOf: old.id,
+    branchFrom: RETRY_BASE === 'previous-branch' ? old.id : null
+  })
+  return startTask(created.id)
 }
 
 /**
@@ -104,6 +146,7 @@ export async function continueRun(runId, prompt) {
 
   const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(run.task_id)
   if (!task) throw fail(404, 'Task not found')
+  if (task.status !== 'active') throw fail(409, `Task is ${task.status}; only an active task can be continued`)
 
   const worktreePath = run.worktree_path || task.work_dir
   try {
@@ -127,6 +170,7 @@ function runTurn({ runId, task, worktreePath, branch, session, prompt, resume })
   const db = getDb()
   activeRuns.set(runId, { session, taskId: task.id, workDir: task.work_dir, worktreePath, branch })
   emit(runId, { type: 'prompt', content: prompt })
+  tasks.recordEvent(task.id, 'user', 'turn_started', { run_id: runId, prompt, resume })
 
   const finish = async ({ code, error: spawnError }) => {
     if (spawnError) {
@@ -145,6 +189,7 @@ function runTurn({ runId, task, worktreePath, branch, session, prompt, resume })
 
     db.prepare(`UPDATE runs SET status=?, ended_at=datetime('now'), pid=NULL WHERE id=?`).run(finalStatus, runId)
     activeRuns.delete(runId)
+    tasks.recordEvent(task.id, 'host', 'turn_ended', { run_id: runId, status: finalStatus, committed })
 
     broadcast(runId, { type: 'status', runId, status: finalStatus })
     broadcastAll({ type: 'run_update', runId, status: finalStatus })
@@ -171,6 +216,20 @@ function runTurn({ runId, task, worktreePath, branch, session, prompt, resume })
 
   const { pid } = resume ? session.resume(prompt) : session.start(prompt)
   return { runId, pid }
+}
+
+/**
+ * At startup: fail runs a previous process left running (see db.js) and
+ * note it on each task's timeline. Returns the run ids.
+ */
+export function reconcileAfterRestart() {
+  const db = getDb()
+  const ids = reconcileStaleRuns(db)
+  for (const id of ids) {
+    const run = db.prepare('SELECT task_id FROM runs WHERE id = ?').get(id)
+    if (run) tasks.recordEvent(run.task_id, 'host', 'turn_ended', { run_id: id, status: 'failed', reason: 'backend restarted' })
+  }
+  return ids
 }
 
 /**
@@ -212,6 +271,7 @@ export function stopRun(runId) {
   // The run stays 'running' until its process has exited and the turn's
   // work is committed; finish() then records it as 'stopped'.
   run.stopRequested = true
+  tasks.recordEvent(run.taskId, 'user', 'stop_requested', { run_id: runId })
   run.session.abort()
   return true
 }
@@ -231,6 +291,12 @@ export async function cleanupRun(runId) {
   await deleteBranch(run.work_dir, run.branch, run.worktree_path)
   db.prepare(`UPDATE runs SET branch_deleted_at=datetime('now') WHERE id=?`).run(runId)
   emit(runId, { type: 'system', content: `Deleted branch ${run.branch}` })
+  tasks.recordEvent(run.task_id, 'user', 'branch_cleaned', { run_id: runId, branch: run.branch })
+  // Without its branch the work cannot go on: an unfinished task is dropped
+  const task = tasks.getTaskRow(run.task_id)
+  if (task && (task.status === 'open' || task.status === 'active')) {
+    tasks.closeTask(task.id, 'dropped', { reason: 'discarded' })
+  }
   broadcastAll({ type: 'run_update', runId, status: run.status, branch_deleted: true })
   return db.prepare('SELECT * FROM runs WHERE id = ?').get(runId)
 }

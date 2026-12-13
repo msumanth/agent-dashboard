@@ -1,5 +1,5 @@
 import { WebSocketServer } from 'ws'
-import { subscribeToRun, unsubscribeFromRun, getActiveRuns } from './agents.js'
+import { subscribeToRun, unsubscribeFromRun, getActiveRuns, addClient, removeClient } from './agents.js'
 import { isAllowedHost, isAllowedOrigin, uiOrigins } from './security.js'
 
 export const DEFAULT_WS_PORT = 3002
@@ -23,6 +23,7 @@ export function createWsServer({ port = DEFAULT_WS_PORT, host = '127.0.0.1', ori
 
   wss.on('connection', (ws) => {
     const watched = new Set()
+    addClient(ws)
 
     ws.on('message', (data) => {
       try {
@@ -46,6 +47,7 @@ export function createWsServer({ port = DEFAULT_WS_PORT, host = '127.0.0.1', ori
     })
 
     ws.on('close', () => {
+      removeClient(ws)
       for (const runId of watched) {
         unsubscribeFromRun(runId, ws)
       }

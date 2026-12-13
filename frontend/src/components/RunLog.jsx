@@ -98,7 +98,7 @@ function LogLine({ entry }) {
   )
 }
 
-export function RunLog({ run, autoScroll = true }) {
+export function RunLog({ run, taskActive = true, autoScroll = true }) {
   const [entries, setEntries] = useState([])
   const [status, setStatus] = useState(run?.status)
   // Fresh copy of the run row: the session id arrives after the list was loaded
@@ -137,7 +137,7 @@ export function RunLog({ run, autoScroll = true }) {
     if (msg.runId === run?.id && msg.branch_deleted) refreshRun()
   })
 
-  const canContinue = IDLE_STATUSES.includes(status) &&
+  const canContinue = taskActive && IDLE_STATUSES.includes(status) &&
     runInfo?.claude_session_id && !runInfo?.branch_deleted_at
 
   useEffect(() => {
@@ -161,7 +161,7 @@ export function RunLog({ run, autoScroll = true }) {
         {entries.length === 0 && (
           <div className="text-gray-600 text-xs font-mono">Waiting for output...</div>
         )}
-        {entries.map((e, i) => <LogLine key={e.id || i} entry={e} />)}
+        {entries.map((e, i) => <LogLine key={e.id != null ? `db-${e.id}` : `live-${i}`} entry={e} />)}
         <div ref={bottomRef} />
       </div>
       {canContinue && <ContinueBox runId={run.id} onSent={() => setStatus('running')} />}

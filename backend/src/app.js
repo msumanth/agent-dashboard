@@ -1,5 +1,6 @@
 import Fastify from 'fastify'
 import taskRoutes from './routes/tasks.js'
+import templateRoutes from './routes/templates.js'
 import { isAllowedHost, isAllowedOrigin, uiOrigins } from './security.js'
 
 export const DEFAULT_API_PORT = 3001
@@ -45,6 +46,7 @@ export async function buildApp({ port = Number(process.env.PORT) || DEFAULT_API_
     try { done(null, JSON.parse(body)) } catch (e) { done(e) }
   })
 
+  await app.register(templateRoutes)
   await app.register(taskRoutes)
   return app
 }
