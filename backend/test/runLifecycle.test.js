@@ -72,6 +72,7 @@ test('a completed run keeps its branch with the agent\'s work committed', { skip
   assert.equal(run.status, 'completed')
   assert.ok(run.ended_at)
   assert.match(run.branch, /^agent\/Add-hello-/)
+  assert.equal(run.claude_session_id, 'fake-session-1', 'session id from the init event is saved')
 
   // CLI arguments
   const args = JSON.parse(readFileSync(argsFile, 'utf8'))
@@ -115,6 +116,7 @@ test('a failing CLI marks the run failed and keeps stderr in the log', { skip },
   const task = await createTask({ title: 'Will fail' })
   const run = await waitForRun((await startRun(task.id)).id)
   assert.equal(run.status, 'failed')
+  assert.equal(run.claude_session_id, null)
   assert.ok(branchExists(run.branch), 'branch kept even on failure')
   const logs = (await inject({ method: 'GET', url: `/api/runs/${run.id}/logs` })).json()
   assert.ok(logs.some(l => l.type === 'error' && l.content.includes('boom')))
@@ -132,6 +134,24 @@ test('a missing claude binary marks the run failed instead of crashing', { skip 
   } finally {
     process.env.CLAUDE_BIN = saved
   }
+})
+
+test('stopping a run aborts the CLI and marks it stopped', { skip }, async () => {
+  process.env.FAKE_CLAUDE_MODE = 'hang'
+  const task = await createTask({ title: 'Long run' })
+  const started = await startRun(task.id)
+  // wait until the CLI reported its session, i.e. it is really running
+  for (let i = 0; i < 100; i++) {
+    const r = (await inject({ method: 'GET', url: `/api/runs/${started.id}` })).json()
+    if (r.claude_session_id) break
+    await new Promise(r => setTimeout(r, 20))
+  }
+  const stop = await inject({ method: 'POST', url: `/api/runs/${started.id}/stop` })
+  assert.equal(stop.statusCode, 200)
+  const run = await waitForRun(started.id)
+  assert.equal(run.status, 'stopped')
+  assert.equal(run.claude_session_id, 'fake-session-1')
+  assert.ok(branchExists(run.branch), 'branch kept after stop')
 })
 
 test('invalid permission mode is rejected; cleanup errors are reported', { skip }, async () => {

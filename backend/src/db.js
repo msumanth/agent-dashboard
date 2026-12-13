@@ -85,6 +85,7 @@ function migrate(db) {
   // Additive migrations (safe to re-run on existing databases)
   addColumn(db, 'tasks', 'permission_mode', `TEXT DEFAULT 'default'`)
   addColumn(db, 'runs', 'branch_deleted_at', 'TEXT')
+  addColumn(db, 'runs', 'claude_session_id', 'TEXT')
 }
 
 /**
