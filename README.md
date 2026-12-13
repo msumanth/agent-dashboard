@@ -24,6 +24,13 @@ A developer dashboard for running and monitoring multiple Claude Code CLI agents
 npm install
 ```
 
+## Testing
+
+```bash
+npm test                              # backend node:test suite
+npm run build --workspace=frontend    # UI build check
+```
+
 ## Running
 
 Start both backend and frontend together:
@@ -54,10 +61,14 @@ cd frontend && npm run dev
 frontend/          React + Vite + Tailwind
 backend/
   src/
-    index.js       Fastify API + WebSocket server
-    db.js          SQLite schema via node:sqlite
-    agents.js      claude CLI process management + stream-json parsing
-    worktree.js    git worktree create / cleanup per run
+    index.js       starts the API and WebSocket servers
+    app.js         Fastify app (Host/Origin checks + routes)
+    ws.js          WebSocket server (loopback, Host/Origin checks)
+    security.js    allowed Host / Origin rules
+    db.js          SQLite schema via node:sqlite, migrations, stale-run recovery
+    agents.js      claude CLI process management
+    streamParser.js  stream-json -> log entries
+    worktree.js    git worktree create / finalize / branch cleanup per run
     routes/
       tasks.js     REST endpoints (tasks CRUD + run/stop)
 ```
@@ -65,14 +76,14 @@ backend/
 ### Data model
 
 ```
-Task   — title, prompt, work_dir, git_repo, allowed_tools, max_turns
-Run    — task_id, pid, status, worktree_path, branch, started_at, ended_at
-Log    — run_id, type (text/tool_use/tool_result/error/result), content, ts
+Task   — title, prompt, work_dir, git_repo, allowed_tools, max_turns, permission_mode
+Run    — task_id, pid, status, worktree_path, branch, branch_deleted_at, started_at, ended_at
+Log    — run_id, type (system/text/thinking/tool_use/tool_result/tool_error/error/result/raw), content, ts
 ```
 
 ### Worktree isolation
 
-Each run creates a branch `agent/<task-name>-<runId>` and a worktree at `<work_dir>/.worktrees/<runId>/`. The worktree and branch are removed automatically when the run completes or is stopped. Falls back to the original directory for non-git folders.
+Each run creates a branch `agent/<task-name>-<runId>` and a worktree at `<work_dir>/.worktrees/<runId>/`. When the run ends, any uncommitted changes are committed to the branch (`agent run <runId>`) and the worktree folder is removed; the branch is kept until you click **Clean up branch** in the run history (`POST /api/runs/:runId/cleanup`). Falls back to the original directory for non-git folders.
 
 ### Stopping agents
 
@@ -88,8 +99,12 @@ DELETE /api/tasks/:id              Delete task
 
 POST   /api/tasks/:id/runs         Start a new run
 POST   /api/runs/:runId/stop       Stop a running agent
+POST   /api/runs/:runId/cleanup    Delete a finished run's branch
+GET    /api/runs/:runId            Get one run
 GET    /api/runs/:runId/logs       Fetch log entries (supports ?offset=N)
 ```
+
+Both servers listen on 127.0.0.1 only and refuse requests whose `Host` is not `localhost`/`127.0.0.1` on their port, or whose `Origin` is not the UI (`TASKBOARD_UI_ORIGINS`). WebSocket connections must come from the UI origin.
 
 ### WebSocket messages (ws://127.0.0.1:3002)
 
@@ -101,7 +116,7 @@ GET    /api/runs/:runId/logs       Fetch log entries (supports ?offset=N)
 
 **Server → Client**
 ```json
-{ "type": "log",        "runId": "...", "entry": { "type": "text|tool_use|tool_result|error|result", "content": "..." } }
+{ "type": "log",        "runId": "...", "entry": { "type": "system|text|thinking|tool_use|tool_result|tool_error|error|result|raw", "content": "..." } }
 { "type": "status",     "runId": "...", "status": "running|completed|failed|stopped" }
 { "type": "run_update", "runId": "...", "status": "..." }
 { "type": "active_runs", "runs": ["runId", ...] }

@@ -1,0 +1,49 @@
+# Agent notes for agent-taskboard
+
+A local web dashboard that runs Claude Code CLI agents (`claude -p`) on saved tasks, each run in its own git worktree, and streams their output to the browser. Single user, local machine only.
+
+## Design direction
+
+`docs/concepts/` describes where this app is heading (an orchestrator, cards for decisions and consent, a task graph, a durable inbox). Start at `docs/concepts/README.md`. The current app implements only a small part of it: read the concept page for the area you are changing before adding behaviour, and prefer the shapes it describes over new ad-hoc ones.
+
+## Layout
+
+```
+backend/src/
+  index.js         starts the API (127.0.0.1:3001) and WebSocket server (127.0.0.1:3002)
+  app.js           buildApp(): Fastify app with Host/Origin checks and routes (no listen; tests inject)
+  ws.js            createWsServer(): loopback WebSocket with Host/Origin checks
+  security.js      the allowed Host / Origin rules shared by both servers
+  db.js            node:sqlite schema, additive migrations, reconcileStaleRuns()
+  agents.js        run lifecycle: spawn claude, stream, finish, stop, cleanup
+  streamParser.js  pure: stream-json event -> [{ type, content }] log entries
+  worktree.js      git worktree create / finalize (commit leftovers, keep branch) / delete branch
+  routes/tasks.js  REST endpoints
+backend/test/      node:test suites; fixtures/ holds stream-json samples and a fake claude
+frontend/src/      React + Vite + Tailwind UI
+```
+
+## Run and check
+
+- `npm install` at the root (npm workspaces: `backend`, `frontend`).
+- `npm run dev` starts both; UI at http://localhost:5173 (Vite proxies `/api` to the backend).
+- `npm test` runs the backend suite. Use it, not a bare `node --test`, which would also execute `test/fixtures/fake-claude.mjs`.
+- `npm run build --workspace=frontend` must pass before a PR.
+
+## Rules that no check enforces
+
+- **Local only.** Both servers bind 127.0.0.1 and refuse foreign `Host` headers and non-UI `Origin`s (`backend/src/security.js`). Do not loosen this; a new UI origin goes in `TASKBOARD_UI_ORIGINS`.
+- **Agents' work is kept.** A finished run's changes stay on its `agent/...` branch; only an explicit cleanup deletes it.
+- **Schema changes are additive** (`addColumn` in `db.js`), so existing `backend/data/taskboard.db` files keep working.
+- **Never interpret natural language with code.** Parse typed fields (stream-json, API payloads) only.
+- **Tests use the fake CLI.** Set `CLAUDE_BIN` and `TASKBOARD_DB=:memory:`; never start a real `claude` from a test.
+
+## Environment variables
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `PORT` | 3001 | API port |
+| `WS_PORT` | 3002 | WebSocket port |
+| `TASKBOARD_DB` | `backend/data/taskboard.db` | SQLite path (`:memory:` in tests) |
+| `TASKBOARD_UI_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Origins allowed to call the backend |
+| `CLAUDE_BIN` | `claude` | Claude Code binary to run |
