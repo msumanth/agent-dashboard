@@ -1,0 +1,13 @@
+{
+  "id": "my-runbook",
+  "name": "My runbook",
+  "description": "One line: what this guidance shapes.",
+  "firstmate": "guide.md",
+  "firstmateWhen": "before you <the moment the orchestrator should read this guide>.",
+  "crew": [
+    { "file": "crew.md", "when": { "kind": ["plan", "implement", "fix"], "place": ["project"] } },
+    { "file": "careful.md", "when": { "care": ["reviewed"] } },
+    { "file": "review.md", "when": { "kind": ["review"] } }
+  ],
+  "skills": "skills"
+}
