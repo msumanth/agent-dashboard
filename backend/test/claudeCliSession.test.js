@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ClaudeCliSession, buildArgs } from '../src/session/claudeCli.js'
+import { ClaudeCliSession, buildArgs, childEnv } from '../src/session/claudeCli.js'
 
 const skip = process.platform === 'win32' ? 'fake claude script needs a POSIX shebang' : false
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url))
@@ -30,6 +30,17 @@ function record(session) {
 }
 
 const lastArgs = () => JSON.parse(readFileSync(argsFile, 'utf8'))
+
+test('childEnv drops a parent Claude Code session\'s markers, keeps the rest', () => {
+  // Inherited, these make `claude -p` act as that session's child and ignore --permission-mode
+  const env = childEnv({
+    PATH: '/bin', HOME: '/h', ANTHROPIC_BASE_URL: 'u', CLAUDE_CONFIG_DIR: 'c', CLAUDE_BIN: 'b',
+    CLAUDECODE: '1', CLAUDE_PID: '9', CLAUDE_CODE_ENTRYPOINT: 'e',
+    CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_CODE_BRIDGE_CHILD_HELD_TO_AUTO: '1',
+    CLAUDE_CODE_SESSION_ID: 's', CLAUDE_CODE_HOST_SESSION_ID: 'h', CLAUDE_CODE_MESSAGING_TOKEN: 't'
+  })
+  assert.deepEqual(Object.keys(env).sort(), ['ANTHROPIC_BASE_URL', 'CLAUDE_BIN', 'CLAUDE_CONFIG_DIR', 'HOME', 'PATH'])
+})
 
 test('buildArgs maps options to CLI flags', () => {
   assert.deepEqual(buildArgs('hi'), ['-p', 'hi', '--output-format', 'stream-json', '--verbose'])

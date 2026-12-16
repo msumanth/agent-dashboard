@@ -101,6 +101,13 @@ export function parseStreamEvent(event) {
       return systemEntries(event)
     case 'result':
       return resultEntries(event)
+    case 'rate_limit_event': {
+      // Sent around each model call; only worth a line when the limit bites
+      const info = event.rate_limit_info || {}
+      if (!info.status || info.status === 'allowed') return []
+      const until = info.resetsAt ? ` until ${new Date(info.resetsAt * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC` : ''
+      return [{ type: 'system', content: `rate limit: ${info.status}${info.rateLimitType ? ` (${info.rateLimitType})` : ''}${until}` }]
+    }
     case 'tool_result': // older CLI versions emitted these at top level
       return [{ type: 'tool_result', content: truncate(toolResultText(event.content)) || '(no output)' }]
     default:

@@ -23,6 +23,26 @@ export function claudeBin() {
 }
 
 /**
+ * The environment for a turn. When the app itself was started from inside a
+ * Claude Code session, that session's markers (CLAUDECODE, CLAUDE_CODE_CHILD_*,
+ * CLAUDE_CODE_BRIDGE_*, ...) are in process.env; a `claude -p` that inherits
+ * them believes it is that session's child and ignores --permission-mode.
+ * Each turn is its own top-level session, so they are dropped. Settings,
+ * credentials and the API endpoint (ANTHROPIC_*, CLAUDE_CONFIG_DIR, ...) stay.
+ */
+const PARENT_SESSION_VARS = [
+  /^CLAUDECODE$/, /^CLAUDE_PID$/, /^CLAUDE_CODE_ENTRYPOINT$/,
+  /^CLAUDE_CODE_(CHILD|BRIDGE|SESSION|HOST|MESSAGING)_/
+]
+export function childEnv(env = process.env) {
+  const out = {}
+  for (const [k, v] of Object.entries(env)) {
+    if (!PARENT_SESSION_VARS.some(re => re.test(k))) out[k] = v
+  }
+  return out
+}
+
+/**
  * CLI arguments for one turn.
  * options: { maxTurns, allowedTools: string[], permissionMode, resumeSessionId,
  *            mcpConfig: JSON string, appendSystemPrompt, extraAllowedTools: string[],
@@ -133,6 +153,7 @@ export class ClaudeCliSession {
 
     const proc = spawn(this.bin, buildArgs(prompt, { ...this.options, ...extra }), {
       cwd: this.cwd,
+      env: childEnv(),
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       shell: false
