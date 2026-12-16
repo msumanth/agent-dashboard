@@ -31,20 +31,25 @@ const TYPE_PREFIX = {
 // Statuses after which a run's session can take another turn
 const IDLE_STATUSES = ['completed', 'stopped', 'failed']
 
-function ContinueBox({ runId, onSent }) {
+// A message to the task's agent. It goes into the agent's inbox lane and is
+// delivered when the agent is idle: now, or when the running turn ends.
+function MessageBox({ taskId, running, onSent }) {
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState(null)
+  const [notice, setNotice] = useState(null)
 
   const send = async (e) => {
     e.preventDefault()
     if (!text.trim()) return
     setSending(true)
     setError(null)
+    setNotice(null)
     try {
-      await api.continueRun(runId, text)
+      const res = await api.sendMessage(taskId, text, crypto.randomUUID())
       setText('')
-      onSent?.()
+      if (res.delivered) onSent?.()
+      else setNotice(running ? 'Queued: the agent gets it when this turn ends.' : `Queued${res.reason ? ` (${res.reason})` : ''}.`)
     } catch (err) {
       setError(err.message)
     } finally {
@@ -58,7 +63,9 @@ function ContinueBox({ runId, onSent }) {
         value={text}
         onChange={e => setText(e.target.value)}
         onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e) }}
-        placeholder="Continue this run: tell the agent what to do next (⌘/Ctrl+Enter)"
+        placeholder={running
+          ? 'Message the agent: delivered when this turn ends (⌘/Ctrl+Enter)'
+          : 'Message the agent: tell it what to do next (⌘/Ctrl+Enter)'}
         rows={2}
         className="flex-1 bg-gray-950 border border-gray-700 rounded px-2 py-1 text-xs font-mono resize-y focus:outline-none focus:border-purple-500"
       />
@@ -68,9 +75,10 @@ function ContinueBox({ runId, onSent }) {
           disabled={sending || !text.trim()}
           className="px-3 py-1.5 bg-purple-600/20 text-purple-300 border border-purple-600/30 hover:bg-purple-600/30 rounded text-xs font-mono disabled:opacity-50"
         >
-          {sending ? 'Sending...' : 'Continue'}
+          {sending ? 'Sending...' : 'Send'}
         </button>
         {error && <span className="text-xs text-red-400 font-mono max-w-48 text-right">{error}</span>}
+        {notice && <span className="text-xs text-amber-300/80 font-mono max-w-48 text-right">{notice}</span>}
       </div>
     </form>
   )
@@ -137,8 +145,9 @@ export function RunLog({ run, taskActive = true, autoScroll = true }) {
     if (msg.runId === run?.id && msg.branch_deleted) refreshRun()
   })
 
-  const canContinue = taskActive && IDLE_STATUSES.includes(status) &&
-    runInfo?.claude_session_id && !runInfo?.branch_deleted_at
+  const running = status === 'running' || status === 'pending'
+  const canMessage = taskActive && !runInfo?.branch_deleted_at &&
+    (running || (IDLE_STATUSES.includes(status) && runInfo?.claude_session_id))
 
   useEffect(() => {
     if (autoScroll) bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -164,7 +173,7 @@ export function RunLog({ run, taskActive = true, autoScroll = true }) {
         {entries.map((e, i) => <LogLine key={e.id != null ? `db-${e.id}` : `live-${i}`} entry={e} />)}
         <div ref={bottomRef} />
       </div>
-      {canContinue && <ContinueBox runId={run.id} onSent={() => setStatus('running')} />}
+      {canMessage && <MessageBox taskId={run.task_id} running={running} onSent={() => setStatus('running')} />}
     </div>
   )
 }

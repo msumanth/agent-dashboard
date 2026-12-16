@@ -4,6 +4,7 @@ import { TaskCard } from './components/TaskCard'
 import { TemplateCard } from './components/TemplateCard'
 import { TaskForm } from './components/TaskForm'
 import { CardStack } from './components/CardStack'
+import { Inbox } from './components/Inbox'
 import { useWsEvent } from './useWebSocket'
 
 const TASK_FILTERS = ['all', 'open', 'active', 'done', 'dropped']
@@ -29,10 +30,11 @@ function withChildren(tasks) {
 }
 
 export default function App() {
-  const [view, setView] = useState('tasks') // tasks | templates
+  const [view, setView] = useState('tasks') // tasks | inbox | templates
   const [tasks, setTasks] = useState([])
   const [templates, setTemplates] = useState([])
   const [cards, setCards] = useState([])
+  const [inbox, setInbox] = useState({ items: [], unacked: 0 })
   const [loading, setLoading] = useState(true)
   const [modal, setModal] = useState(null) // null | { mode: 'create' | 'edit', template? }
   const [filter, setFilter] = useState('active')
@@ -40,10 +42,11 @@ export default function App() {
 
   const load = useCallback(async () => {
     try {
-      const [t, tpl, c] = await Promise.all([api.getTasks(), api.getTemplates(), api.getCards()])
+      const [t, tpl, c, inb] = await Promise.all([api.getTasks(), api.getTemplates(), api.getCards(), api.getInbox()])
       setTasks(t)
       setTemplates(tpl)
       setCards(c)
+      setInbox(inb)
     } catch (err) {
       console.error('Failed to load:', err)
     } finally {
@@ -56,6 +59,7 @@ export default function App() {
   // Refresh on run status changes
   useWsEvent('run_update', () => { load() })
   useWsEvent('card_update', () => { load() })
+  useWsEvent('inbox_update', () => { load() })
 
   const tasksById = new Map(tasks.map(t => [t.id, t]))
   const openCardsByTask = new Map()
@@ -123,7 +127,7 @@ export default function App() {
         </div>
 
         <nav className="flex gap-1">
-          {[['tasks', `Tasks (${tasks.length})`], ['templates', `Templates (${templates.length})`]].map(([v, label]) => (
+          {[['tasks', `Tasks (${tasks.length})`], ['inbox', `Inbox${inbox.unacked ? ` (${inbox.unacked})` : ''}`], ['templates', `Templates (${templates.length})`]].map(([v, label]) => (
             <button
               key={v}
               onClick={() => setView(v)}
@@ -137,12 +141,14 @@ export default function App() {
         </nav>
 
         <div className="flex-1 flex items-center gap-2">
-          <input
-            className="bg-gray-900 border border-gray-800 rounded px-3 py-1.5 text-xs w-56 focus:outline-none focus:border-gray-600"
-            placeholder={view === 'tasks' ? 'Search tasks...' : 'Search templates...'}
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-          />
+          {view !== 'inbox' && (
+            <input
+              className="bg-gray-900 border border-gray-800 rounded px-3 py-1.5 text-xs w-56 focus:outline-none focus:border-gray-600"
+              placeholder={view === 'tasks' ? 'Search tasks...' : 'Search templates...'}
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+            />
+          )}
           {view === 'tasks' && (
             <div className="flex gap-1">
               {TASK_FILTERS.map(f => (
@@ -172,6 +178,8 @@ export default function App() {
       <main className="p-6">
         {loading ? (
           <div className="text-gray-600 text-sm">Loading...</div>
+        ) : view === 'inbox' ? (
+          <Inbox items={inbox.items} tasksById={tasksById} onOpenTask={openTask} onChanged={load} />
         ) : view === 'tasks' ? (
           <>
           <CardStack cards={cards} tasksById={tasksById} onOpenTask={openTask} onChanged={load} />

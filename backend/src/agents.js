@@ -1,10 +1,11 @@
 import { getDb, reconcileStaleRuns } from './db.js'
 import { createWorktree, saveWorktree, ensureWorktree, sweepWorktrees, deleteBranch } from './worktree.js'
 import { ClaudeCliSession, PERMISSION_MODES } from './session/claudeCli.js'
-import { randomUUID } from 'crypto'
+import { randomUUID, randomBytes } from 'crypto'
 import * as tasks from './tasks/taskService.js'
 import { RETRY_BASE } from './tasks/policy.js'
 import * as cards from './cards/cardService.js'
+import { reportSessionOptions } from './mcp/config.js'
 
 export { PERMISSION_MODES }
 
@@ -43,6 +44,10 @@ export function removeClient(ws) {
   clients.delete(ws)
 }
 
+export function notifyClients(message) {
+  broadcastAll(message)
+}
+
 function broadcastAll(message) {
   const payload = JSON.stringify(message)
   for (const ws of clients) {
@@ -55,14 +60,17 @@ cards.onChange(({ card, change }) => {
   broadcastAll({ type: 'card_update', cardId: card.id, taskId: card.task_id, status: card.status, change })
 })
 
-/** Session options for a task row. */
-export function sessionOptionsForTask(task) {
+/** Session options for a task row (and its run, for the report tool). */
+export function sessionOptionsForTask(task, run = null) {
   return {
     maxTurns: task.max_turns || null,
     allowedTools: task.allowed_tools ? JSON.parse(task.allowed_tools) : [],
-    permissionMode: task.permission_mode || 'default'
+    permissionMode: task.permission_mode || 'default',
+    ...reportSessionOptions(run)
   }
 }
+
+const newReportToken = () => randomBytes(24).toString('hex')
 
 export function isRunActive(runId) {
   return activeRuns.has(runId)
@@ -74,8 +82,11 @@ export function getActiveRuns() {
 
 const fail = (statusCode, message) => Object.assign(new Error(message), { statusCode })
 
-// Turn listeners: fn({ phase: 'start' | 'end', taskId, runId, branch, status }).
-// End listeners are awaited before the run is reported finished.
+// Turn listeners: fn({ phase, taskId, runId, turn, branch, status }).
+//   start  a turn began
+//   end    the turn's process ended and its work is committed; the run still
+//          reads as running (awaited, e.g. to raise the merge card first)
+//   idle   the run reads as finished and may take another turn
 const turnListeners = new Set()
 
 export function onTurn(fn) {
@@ -114,7 +125,7 @@ export async function startTask(taskId) {
   if (task.status !== 'open') throw fail(409, `Task is ${task.status}; only an open task can start`)
 
   const runId = randomUUID()
-  db.prepare(`INSERT INTO runs (id, task_id, status) VALUES (?, ?, 'pending')`).run(runId, task.id)
+  db.prepare(`INSERT INTO runs (id, task_id, status, report_token) VALUES (?, ?, 'pending', ?)`).run(runId, task.id, newReportToken())
 
   // The branch a retry builds on (policy RETRY_BASE), if it still exists
   let baseRef = 'HEAD'
@@ -140,7 +151,8 @@ export async function startTask(taskId) {
   ).run(worktreePath, branch, runId)
   tasks.markStarted(task.id, { runId, branch })
 
-  const session = new ClaudeCliSession({ cwd: worktreePath, options: sessionOptionsForTask(task) })
+  const run = db.prepare('SELECT * FROM runs WHERE id = ?').get(runId)
+  const session = new ClaudeCliSession({ cwd: worktreePath, options: sessionOptionsForTask(task, run) })
   runTurn({ runId, task, worktreePath, branch, session, prompt: task.prompt, resume: false })
   return { task: tasks.getTask(task.id), run: db.prepare('SELECT * FROM runs WHERE id = ?').get(runId) }
 }
@@ -191,11 +203,12 @@ export async function continueRun(runId, prompt) {
     throw fail(500, err.message)
   }
 
-  db.prepare(`UPDATE runs SET status='running', pid=NULL, ended_at=NULL WHERE id=?`).run(runId)
+  db.prepare(`UPDATE runs SET status='running', pid=NULL, ended_at=NULL, report_token=COALESCE(report_token, ?) WHERE id=?`)
+    .run(newReportToken(), runId)
 
   const session = new ClaudeCliSession({
     cwd: worktreePath,
-    options: sessionOptionsForTask(task),
+    options: sessionOptionsForTask(task, db.prepare('SELECT * FROM runs WHERE id = ?').get(runId)),
     sessionId: run.claude_session_id
   })
   return runTurn({ runId, task, worktreePath, branch: run.branch, session, prompt: prompt.trim(), resume: true })
@@ -204,10 +217,12 @@ export async function continueRun(runId, prompt) {
 /** Run one turn of a session and keep the run row, log and clients in step. */
 function runTurn({ runId, task, worktreePath, branch, session, prompt, resume }) {
   const db = getDb()
-  activeRuns.set(runId, { session, taskId: task.id, workDir: task.work_dir, worktreePath, branch })
+  db.prepare('UPDATE runs SET turns = COALESCE(turns, 0) + 1 WHERE id = ?').run(runId)
+  const turn = db.prepare('SELECT turns FROM runs WHERE id = ?').get(runId).turns
+  activeRuns.set(runId, { session, taskId: task.id, workDir: task.work_dir, worktreePath, branch, turn })
   emit(runId, { type: 'prompt', content: prompt })
-  tasks.recordEvent(task.id, 'user', 'turn_started', { run_id: runId, prompt, resume })
-  notifyTurn({ phase: 'start', taskId: task.id, runId, branch })
+  tasks.recordEvent(task.id, 'user', 'turn_started', { run_id: runId, prompt, resume, turn })
+  notifyTurn({ phase: 'start', taskId: task.id, runId, turn, branch })
 
   const finish = async ({ code, error: spawnError }) => {
     if (spawnError) {
@@ -226,13 +241,15 @@ function runTurn({ runId, task, worktreePath, branch, session, prompt, resume })
 
     tasks.recordEvent(task.id, 'host', 'turn_ended', { run_id: runId, status: finalStatus, committed })
     // e.g. raise the merge card, so it is up by the time the run reads as finished
-    await notifyTurn({ phase: 'end', taskId: task.id, runId, branch, status: finalStatus })
+    await notifyTurn({ phase: 'end', taskId: task.id, runId, turn, branch, status: finalStatus })
 
     db.prepare(`UPDATE runs SET status=?, ended_at=datetime('now'), pid=NULL WHERE id=?`).run(finalStatus, runId)
     activeRuns.delete(runId)
 
     broadcast(runId, { type: 'status', runId, status: finalStatus })
     broadcastAll({ type: 'run_update', runId, status: finalStatus })
+    // e.g. deliver messages the human sent during the turn
+    await notifyTurn({ phase: 'idle', taskId: task.id, runId, turn, branch, status: finalStatus })
   }
 
   session.subscribe(event => {
