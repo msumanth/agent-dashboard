@@ -10,7 +10,7 @@ export function turnFacts(task, run = latestRun(task.id)) {
   const facts = {
     taskStatus: task.status,
     running: !!run && (run.status === 'running' || run.status === 'pending'),
-    lastTurn: run && ['completed', 'failed', 'stopped'].includes(run.status) ? run.status : null,
+    lastTurn: run && ['completed', 'failed', 'stopped', 'interrupted'].includes(run.status) ? run.status : null,
     report: null,
     openCards: db.prepare(`SELECT COUNT(*) AS n FROM cards WHERE task_id = ? AND status = 'open'`).get(task.id).n,
     pendingSteers: run

@@ -9,10 +9,12 @@ import { requestTick, startTicker } from './tasks/dispatcher.js'
 const PORT = Number(process.env.PORT) || DEFAULT_API_PORT
 const WS_PORT = Number(process.env.WS_PORT) || DEFAULT_WS_PORT
 
-// Initialize DB on startup, then fail any runs a previous process left behind
+// Initialize DB on startup, then settle runs a previous process left behind
 getDb()
+// (interrupted runs that can resume are resumed by the idle ladder on the first tick)
 const stale = reconcileAfterRestart()
-if (stale.length) console.log(`Marked ${stale.length} stale run(s) as failed`)
+const resumable = stale.filter(r => r.status === 'interrupted').length
+if (stale.length) console.log(`Runs cut off by the restart: ${resumable} to resume, ${stale.length - resumable} marked failed`)
 // Messages handed to a turn that never finished go back to pending
 const returned = returnUnacked()
 if (returned) console.log(`Returned ${returned} undelivered message(s) to their queue`)

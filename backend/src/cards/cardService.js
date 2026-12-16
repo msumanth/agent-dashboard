@@ -19,7 +19,9 @@ import * as tasks from '../tasks/taskService.js'
 
 export const CARD_KINDS = ['decision', 'note', 'attention']
 export const CARD_STATUSES = ['open', 'answered', 'dismissed']
-export const EFFECT_KINDS = ['settle']
+export const EFFECT_KINDS = ['settle', 'recover']
+// recover: what the idle ladder and failed-turn cards offer (inbox/ladder.js)
+export const RECOVER_MODES = ['nudge', 'park', 'drop', 'retry', 'continue']
 export const SETTLE_MODES = ['merge', 'discard']
 
 const fail = (statusCode, message) => Object.assign(new Error(message), { statusCode })
@@ -80,11 +82,12 @@ export function validateCard({ kind, title, actions = [] }) {
     ids.add(a.id)
     if (a.effect) {
       if (!EFFECT_KINDS.includes(a.effect.kind)) throw fail(400, `unknown effect ${a.effect.kind}`)
-      if (!SETTLE_MODES.includes(a.effect.mode)) throw fail(400, `unknown settle mode ${a.effect.mode}`)
+      const modes = a.effect.kind === 'settle' ? SETTLE_MODES : RECOVER_MODES
+      if (!modes.includes(a.effect.mode)) throw fail(400, `unknown ${a.effect.kind} mode ${a.effect.mode}`)
     }
     const out = { id: a.id, label: a.label }
     if (a.default) out.default = true
-    if (a.danger || a.effect?.mode === 'discard') out.danger = true
+    if (a.danger || a.effect?.mode === 'discard' || a.effect?.mode === 'drop') out.danger = true
     if (a.effect) out.effect = { kind: a.effect.kind, mode: a.effect.mode }
     return out
   })

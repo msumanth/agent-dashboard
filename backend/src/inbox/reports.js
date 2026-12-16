@@ -6,6 +6,7 @@ import * as tasks from '../tasks/taskService.js'
 import { whoseTurnFor, latestRun } from './turnFacts.js'
 import { onTurn, continueRun, isRunActive, notifyClients } from '../agents.js'
 import { REPORT_KINDS } from '../mcp/config.js'
+import { resetLadder } from './ladder.js'
 
 /**
  * Worker reports in, the human's messages out, and whose turn it is.
@@ -86,6 +87,8 @@ export function handleReport(runId, token, body = {}) {
   })
   if (created) {
     tasks.recordEvent(run.task_id, 'worker', 'reported', { kind, summary: firstLine(summary, 300), seq: row.seq })
+    // A report is progress: the idle ladder starts over
+    resetLadder(run.id, 'reported')
     if (kind === 'needs_captain') raiseAskCard(run, row)
     noteWhoseTurn(run.task_id)
     announce(run.task_id)
@@ -150,8 +153,10 @@ export async function steer(taskId, text, { key, sender = 'user', kind = 'steer'
 
 function promptFor(rows) {
   if (rows.length === 1) return rows[0].body.text
-  return ['Messages from the captain while you were working, oldest first:', '',
-    ...rows.map((r, i) => `${i + 1}. ${r.body.text}`)].join('\n')
+  const from = r => r.sender === 'host' ? '(from the taskboard) ' : ''
+  const header = rows.some(r => r.sender === 'host') ? 'Messages for you' : 'Messages from the captain'
+  return [`${header} while you were working, oldest first:`, '',
+    ...rows.map((r, i) => `${i + 1}. ${from(r)}${r.body.text}`)].join('\n')
 }
 
 /**
@@ -176,7 +181,8 @@ export async function deliverPending(taskId) {
   try {
     inbox.markDelivered(rows.map(r => r.seq), ref)
     try {
-      await continueRun(run.id, promptFor(rows))
+      // A turn that carries only the host's own messages (ladder nudges) is the host's
+      await continueRun(run.id, promptFor(rows), { actor: rows.every(r => r.sender === 'host') ? 'host' : 'user' })
     } catch (err) {
       inbox.returnDelivery(lane, ref)
       tasks.recordEvent(taskId, 'host', 'delivery_failed', { seqs: rows.map(r => r.seq), reason: err.message })

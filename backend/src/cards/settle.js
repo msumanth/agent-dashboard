@@ -232,13 +232,19 @@ export async function settleDiscard(taskId) {
  * be carried out leaves the card open; then the card closes (the click is
  * recorded) and its effect runs. Returns { card, outcome }.
  */
+// Effects other modules carry out, by effect kind: fn(card, effect) -> outcome
+const effectHandlers = new Map()
+export function registerEffect(kind, fn) {
+  effectHandlers.set(kind, fn)
+}
+
 export async function answer(cardId, actionId) {
   const card = cards.getCard(cardId)
   if (!card) throw fail(404, 'Card not found')
   if (card.status !== 'open') throw fail(409, `Card is already ${card.status}`)
   const chosen = card.actions.find(a => a.id === actionId)
   if (!chosen) throw fail(400, `Card has no action ${actionId}`)
-  if (chosen.effect) {
+  if (chosen.effect?.kind === 'settle') {
     if (!card.task_id) throw fail(409, 'A settle needs a task')
     await settleTarget(card.task_id)
   }
@@ -247,6 +253,13 @@ export async function answer(cardId, actionId) {
   let outcome = null
   if (action.effect?.kind === 'settle') {
     outcome = action.effect.mode === 'merge' ? await settleMerge(card.task_id) : await settleDiscard(card.task_id)
+    cards.recordOutcome(cardId, outcome)
+  } else if (action.effect && effectHandlers.has(action.effect.kind)) {
+    try {
+      outcome = await effectHandlers.get(action.effect.kind)(card, action.effect)
+    } catch (err) {
+      outcome = { ok: false, effect: action.effect.mode, reason: err.message }
+    }
     cards.recordOutcome(cardId, outcome)
   }
   return { card: cards.getCard(cardId), outcome }

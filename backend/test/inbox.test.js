@@ -107,11 +107,13 @@ test('whose turn: the first matching row of the table decides, and names its rul
     [{ lastTurn: 'completed', openCards: 1, report: report('finished') }, 'captain', 'rule:captain-card'],
     [{ lastTurn: 'completed', report: report('finished') }, 'captain', 'rule:finished'],
     [{ lastTurn: 'completed', report: report('stop') }, 'captain', 'rule:worker-stop'],
-    [{ lastTurn: 'completed', report: report('check_back') }, 'nobody', 'rule:check-back'],
+    [{ lastTurn: 'completed', report: report('check_back') }, 'worker', 'rule:check-back'],
+    [{ lastTurn: 'interrupted', pendingSteers: 2 }, 'worker', 'rule:turn-interrupted'],
+    [{ lastTurn: 'interrupted', openCards: 1 }, 'captain', 'rule:captain-card'],
     [{ lastTurn: 'failed' }, 'captain', 'rule:turn-failed'],
     [{ lastTurn: 'stopped' }, 'captain', 'rule:stopped'],
-    [{ lastTurn: 'completed' }, 'captain', 'rule:no-report'],
-    [{}, 'captain', 'rule:no-report'],
+    [{ lastTurn: 'completed' }, 'worker', 'rule:no-report'],
+    [{}, 'captain', 'rule:idle'],
   ]
   for (const [facts, whose, rule] of table) {
     assert.deepEqual(whoseTurn(facts), { whose, rule }, JSON.stringify(facts))
