@@ -20,12 +20,15 @@ backend/src/
                    boot reconcile and worktree sweep; WebSocket broadcast
   tasks/taskService.js  the only writer of tasks, task_events, task_links; status transitions
   tasks/templates.js    template CRUD
+  cards/cardService.js  the only writer of cards; validates their shape (a decision has 2-3
+                   actions, exactly one default)
+  cards/settle.js  merge / discard effects, run on a card click; raises the merge card at turn end
   tasks/policy.js  RETRY_BASE and migratedTaskStatus(): product choices kept in one place
   session/claudeCli.js  ClaudeCliSession: the only code that knows `claude` CLI flags and output;
                    start / resume / abort / subscribe to normalized events
   streamParser.js  pure: stream-json event -> [{ type, content }] log entries
   worktree.js      git worktree create / save (commit leftovers) / recreate / sweep / delete branch
-  routes/          REST endpoints (templates.js, tasks.js)
+  routes/          REST endpoints (templates.js, tasks.js, cards.js)
 backend/test/      node:test suites; fixtures/ holds stream-json samples and a fake claude
 frontend/src/      React + Vite + Tailwind UI
 ```
@@ -43,6 +46,7 @@ frontend/src/      React + Vite + Tailwind UI
 - **Agents' work is kept.** A run's changes stay on its `agent/...` branch and its worktree stays so the run can be continued; only an explicit cleanup deletes them. A run is one conversation: a continue is a new turn on the same run, never a new run.
 - **Templates don't run; tasks do.** A task has one run. Its `status` (open/active/done/dropped) is set only by `taskService` and only by explicit actions; anything about the process (running, idle, failed) is derived for display, never stored on the task.
 - **One writer per store.** Write tasks, task_events and task_links only through `tasks/taskService.js`, and add an event for every change to a task.
+- **Consent is a click on a card.** Anything that lands or throws away an agent's work (merge, discard) runs only as the effect of an action the human clicked on a host-drawn card; the host dispatches on `action.effect`, never on the action id. Don't add `confirm()` dialogs or other ways to approve. Card bodies are a Markdown subset rendered as text, never HTML.
 - **Schema changes are additive** (`addColumn` in `db.js`), so existing `backend/data/taskboard.db` files keep working. A change that must rewrite data bumps `SCHEMA_VERSION` in `db.js`, runs once in a transaction and backs the file up first (`backupBeforeDataMigration`).
 - **Never interpret natural language with code.** Parse typed fields (stream-json, API payloads) only.
 - **Talk to Claude through the session.** Spawning `claude` or reading its raw output belongs in `session/claudeCli.js` only; the rest of the backend consumes its normalized events.
@@ -58,3 +62,4 @@ frontend/src/      React + Vite + Tailwind UI
 | `TASKBOARD_UI_PORT` | 5310 | UI dev server port; also sets the default allowed origins |
 | `TASKBOARD_UI_ORIGINS` | `http://localhost:<UI port>,http://127.0.0.1:<UI port>` | Replaces the allowed origins list |
 | `CLAUDE_BIN` | `claude` | Claude Code binary to run |
+| `TASKBOARD_TEST_TIMEOUT_MS` | 600000 | How long a task's test command may run before a merge is refused |

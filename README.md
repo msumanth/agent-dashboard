@@ -12,6 +12,7 @@ A developer dashboard for running and monitoring multiple Claude Code CLI agents
 - Stop any running agent (Windows: `taskkill /T /F`)
 - Run history with per-run log viewer
 - Retry a task as a new one on a fresh branch, linked to the original
+- Decision cards: when a turn leaves commits on the agent's branch, a card asks whether to merge it, keep working or discard it; merging can run your test command first
 - Filter tasks by status (open / active / done / dropped)
 
 ## Requirements
@@ -69,6 +70,10 @@ backend/
     security.js    allowed Host / Origin rules
     db.js          SQLite schema via node:sqlite, migrations, stale-run recovery
     agents.js      run lifecycle (start / retry / continue, events -> DB/WebSocket, stop, cleanup)
+    cards/
+      cardService.js  the only writer of cards (decision / note / attention)
+      settle.js       merge and discard effects run on a card click; raises the merge card
+      testCommand.js  runs a task's test command before a merge
     tasks/
       taskService.js  the only writer of tasks, task_events and task_links
       templates.js    template CRUD
@@ -79,16 +84,18 @@ backend/
     worktree.js    git worktree create / finalize / branch cleanup per run
     routes/
       templates.js REST endpoints for templates
+      cards.js     REST endpoints for cards
       tasks.js     REST endpoints for tasks and runs
 ```
 
 ### Data model
 
 ```
-Template — title, prompt, work_dir, git_repo, allowed_tools, max_turns, permission_mode
+Template — title, prompt, work_dir, git_repo, allowed_tools, max_turns, permission_mode, test_command
 Task     — the same settings, template_id, status (open/active/done/dropped), closed_reason, closed_at, parent_id, start_policy, branch_from
 TaskEvent — task_id, seq, at, actor (user/host), type, payload   (the task's timeline, append-only)
 TaskLink — src, dst, kind (retry_of)
+Card     — task_id, key, kind (decision/note/attention), title, body_md, actions, status (open/answered/dismissed), answer, outcome
 Run    — task_id, pid, status, worktree_path, branch, branch_deleted_at, claude_session_id, started_at, ended_at
 Log    — run_id, type (prompt/system/text/thinking/tool_use/tool_result/tool_error/error/result/raw), content, ts
 ```
@@ -105,6 +112,15 @@ A **task** is one piece of work with one run (one conversation, which you can co
 - `dropped` — you gave up on it, or cleaned up its branch while it was open or active.
 
 Done and dropped tasks can't be continued. **Retry** makes a new task with the same settings on a fresh branch from `HEAD`, linked to the original (`retry_of`); the original keeps its status and branch. Every step (created, started, turns, stop, close, retry, cleanup) is added to the task's timeline, shown under ▼.
+
+### Cards: merge or discard with a click
+
+Cards are how the dashboard asks you something. The buttons on a card are drawn by the dashboard from the card's actions, and a click on one is the only way to answer it (the ✕ in the corner just puts the card away). Open cards stack at the top of the Tasks view; each links to its task.
+
+- When a turn ends successfully and the agent's branch has commits that the checkout in the task's working directory does not, a **decision card** asks *Merge `agent/…` into `main`?* with **Merge** (default), **Keep working** and **Discard branch**. **Merge…** on a task asks the same on demand. Starting another turn puts an open merge card away; the next finished turn asks again.
+- **Merge** first runs the task's **test command**, if one is set, in the agent's worktree. Then it makes a `git merge --no-ff` commit into the branch checked out in the working directory, but only if that checkout has no uncommitted changes to tracked files. Afterwards the task is done and the merged branch and worktree are removed. If anything stops it (a dirty checkout, failing tests, a conflict, which is aborted), nothing changes and an **attention card** says why, with **Try merge again**.
+- **Clean up branch** no longer uses a browser dialog: it raises a card asking to discard the branch. **Discard** deletes the branch and worktree and drops an unfinished task.
+- Each card raised, answered or put away, and each test run, merge or refusal, is on the task's timeline.
 
 ### Upgrading an existing database
 
@@ -137,6 +153,13 @@ POST   /api/tasks/:id/retry        New task, same settings, fresh branch, linked
 POST   /api/tasks/:id/done         Close as done (refused while running)
 POST   /api/tasks/:id/drop         Close as dropped: { "reason": "..." } optional
 DELETE /api/tasks/:id              Delete a task, its runs and logs
+POST   /api/tasks/:id/cards/merge  Ask on a card whether to merge the task's branch
+POST   /api/tasks/:id/cards/discard  Ask on a card whether to discard the task's branch
+
+GET    /api/cards?status=open&task_id=  Cards, open first, then newest
+GET    /api/cards/:id              One card
+POST   /api/cards/:id/answer       Click an action: { "action": "<id>" }; runs its effect -> { card, outcome }
+POST   /api/cards/:id/dismiss      Put a card away without choosing
 
 POST   /api/runs/:runId/stop       Stop a running agent
 POST   /api/runs/:runId/continue   Resume a finished run's session: { "prompt": "..." }
@@ -162,5 +185,6 @@ Both servers listen on 127.0.0.1 only and refuse requests whose `Host` is not `l
 { "type": "log",        "runId": "...", "entry": { "type": "prompt|system|text|thinking|tool_use|tool_result|tool_error|error|result|raw", "content": "..." } }
 { "type": "status",     "runId": "...", "status": "running|completed|failed|stopped" }
 { "type": "run_update", "runId": "...", "status": "..." }   (sent to every connected client)
+{ "type": "card_update", "cardId": "...", "taskId": "...", "status": "open|answered|dismissed", "change": "raised|revised|answered|dismissed|outcome" }   (every client)
 { "type": "active_runs", "runs": ["runId", ...] }
 ```

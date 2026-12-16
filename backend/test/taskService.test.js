@@ -73,7 +73,7 @@ test('a retry links retry-of both ways and notes it on the old task', () => {
   assert.deepEqual(tasks.getTask(second.id).retry_of, { id: first.id, title: 'T' })
   assert.deepEqual(tasks.getTask(first.id).retried_by, [{ id: second.id, title: 'T' }])
   assert.deepEqual(types(first.id), ['created', 'retried'])
-  assert.deepEqual(tasks.specOf(first), { ...spec, git_repo: null })
+  assert.deepEqual(tasks.specOf(first), { ...spec, git_repo: null, test_command: null })
 })
 
 test('listTasks filters by status, and recordEvent ignores unknown tasks', () => {

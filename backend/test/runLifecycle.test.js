@@ -308,7 +308,8 @@ test('running a template creates an active task with a timeline', { skip }, asyn
   const full = await getTask(task.id)
   assert.equal(full.activity, 'idle')
   assert.equal(full.run.id, run.id)
-  assert.deepEqual(full.events.map(e => e.type), ['created', 'started', 'turn_started', 'turn_ended'])
+  // The turn left a commit, so a merge card went up before the run read as finished
+  assert.deepEqual(full.events.map(e => e.type), ['created', 'started', 'turn_started', 'turn_ended', 'card_raised'])
   assert.equal(full.events[2].payload.prompt, 'write hello.txt')
   assert.equal(full.events[3].payload.status, 'completed')
 
@@ -407,7 +408,8 @@ test('cleaning up a branch drops an unfinished task', { skip }, async () => {
   const after = await getTask(task.id)
   assert.equal(after.status, 'dropped')
   assert.equal(after.closed_reason, 'discarded')
-  assert.deepEqual(after.events.slice(-2).map(e => e.type), ['branch_cleaned', 'status_changed'])
+  // The completed turn raised a merge card; without the branch it is put away
+  assert.deepEqual(after.events.slice(-3).map(e => e.type), ['branch_cleaned', 'status_changed', 'card_dismissed'])
 })
 
 test('a done task keeps its status when its branch is cleaned up', { skip }, async () => {

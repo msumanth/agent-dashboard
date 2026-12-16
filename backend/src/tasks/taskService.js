@@ -14,7 +14,7 @@ export const TASK_STATUSES = ['open', 'active', 'done', 'dropped']
 export const START_POLICIES = ['on-request', 'when-ready']
 export const LINK_KINDS = ['retry-of']
 
-const SPEC_FIELDS = ['title', 'prompt', 'work_dir', 'git_repo', 'allowed_tools', 'max_turns', 'permission_mode']
+const SPEC_FIELDS = ['title', 'prompt', 'work_dir', 'git_repo', 'allowed_tools', 'max_turns', 'permission_mode', 'test_command']
 
 const fail = (statusCode, message) => Object.assign(new Error(message), { statusCode })
 
@@ -60,11 +60,11 @@ export function createTask(spec, opts = {}) {
     const id = randomUUID()
     db.prepare(`
       INSERT INTO tasks (id, title, prompt, work_dir, git_repo, allowed_tools, max_turns, permission_mode,
-                         template_id, status, parent_id, start_policy, branch_from)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)
+                         test_command, template_id, status, parent_id, start_policy, branch_from)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)
     `).run(id, spec.title, spec.prompt, spec.work_dir, spec.git_repo || null,
       JSON.stringify(spec.allowed_tools || []), spec.max_turns ?? 20, spec.permission_mode || 'default',
-      templateId, parentId, startPolicy, branchFrom)
+      spec.test_command?.trim() || null, templateId, parentId, startPolicy, branchFrom)
     if (retryOf) {
       db.prepare(`INSERT INTO task_links (src, dst, kind) VALUES (?, ?, 'retry-of')`).run(id, retryOf)
       insertEvent(db, retryOf, actor, 'retried', { by: id })

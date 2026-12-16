@@ -156,6 +156,32 @@ function migrate(db) {
   addColumn(db, 'tasks', 'branch_from', 'TEXT')
   addColumn(db, 'tasks', 'closed_at', 'TEXT')
 
+  // --- cards: what the host asks or tells the human (see docs/concepts/06) ---
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS cards (
+      id           TEXT PRIMARY KEY,
+      task_id      TEXT,
+      key          TEXT,
+      kind         TEXT NOT NULL,
+      author       TEXT NOT NULL DEFAULT 'host',
+      title        TEXT NOT NULL,
+      body_md      TEXT,
+      actions_json TEXT NOT NULL DEFAULT '[]',
+      status       TEXT NOT NULL DEFAULT 'open',
+      answer       TEXT,
+      outcome_json TEXT,
+      created_at   TEXT DEFAULT (datetime('now')),
+      updated_at   TEXT DEFAULT (datetime('now')),
+      answered_at  TEXT,
+      FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_cards_status ON cards(status);
+    CREATE INDEX IF NOT EXISTS idx_cards_task   ON cards(task_id);
+  `)
+  // Optional command run in the agent's worktree before a merge
+  addColumn(db, 'templates', 'test_command', 'TEXT')
+  addColumn(db, 'tasks', 'test_command', 'TEXT')
+
   if (db.prepare('PRAGMA user_version').get().user_version < 1) migrateTasksToTemplates(db)
 }
 

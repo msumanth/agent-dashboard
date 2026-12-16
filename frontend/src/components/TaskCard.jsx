@@ -13,6 +13,15 @@ const EVENT_LABELS = {
   retried: 'retried',
   branch_cleaned: 'branch cleaned up',
   migrated: 'migrated from the old task list',
+  card_raised: 'card raised',
+  card_revised: 'card revised',
+  card_answered: 'card answered',
+  card_dismissed: 'card put away',
+  tests_started: 'tests started',
+  tests_finished: 'tests finished',
+  merged: 'merged',
+  merge_refused: 'merge refused',
+  discard_failed: 'discard failed',
 }
 
 function eventDetail(e) {
@@ -25,6 +34,14 @@ function eventDetail(e) {
     case 'branch_cleaned': return p.branch || ''
     case 'created': return p.retry_of ? 'as a retry' : p.template_id ? 'from a template' : ''
     case 'migrated': return p.status || ''
+    case 'card_raised': case 'card_revised': return p.title || ''
+    case 'card_answered': return p.label ? `“${p.label}”` : ''
+    case 'card_dismissed': return p.reason || ''
+    case 'tests_started': return p.command || ''
+    case 'tests_finished': return p.ok ? 'passed' : p.timed_out ? 'timed out' : `failed (exit ${p.code})`
+    case 'merged': return `${p.branch} → ${p.into} (${p.commit})`
+    case 'merge_refused': return `${p.stage}: ${p.reason}`
+    case 'discard_failed': return p.reason || ''
     default: return ''
   }
 }
@@ -53,7 +70,7 @@ const btn = 'px-2.5 py-1.5 rounded text-xs font-mono border transition-colors di
 const plain = `${btn} bg-gray-800 text-gray-400 border-gray-700 hover:border-gray-500`
 
 // One unit of work: its status, its agent run, and what can be done next.
-export function TaskCard({ task, depth = 0, onRefresh, onOpenTask }) {
+export function TaskCard({ task, depth = 0, onRefresh, onOpenTask, openCards = 0, onShowCards }) {
   const [busy, setBusy] = useState(null)
   const [showLog, setShowLog] = useState(false)
   const [expanded, setExpanded] = useState(false)
@@ -71,6 +88,7 @@ export function TaskCard({ task, depth = 0, onRefresh, onOpenTask }) {
     try {
       await fn()
       if (name === 'start' || name === 'retry') setShowLog(true)
+      if (name === 'merge' || name === 'cleanup') onShowCards?.()
       onRefresh()
     } catch (err) {
       alert(`${name} failed: ${err.message}`)
@@ -91,6 +109,11 @@ export function TaskCard({ task, depth = 0, onRefresh, onOpenTask }) {
             <StatusBadge status={task.status} />
             {task.activity && task.status === 'active' && <StatusBadge status={running ? 'running' : 'idle'} />}
             {run && !running && run.status !== 'completed' && <span className="text-xs text-gray-500 font-mono">last turn {run.status}</span>}
+            {openCards > 0 && (
+              <button onClick={onShowCards} className="text-xs font-mono text-blue-300 bg-blue-500/10 border border-blue-500/30 rounded px-1.5 py-0.5 hover:bg-blue-500/20">
+                ⚑ {openCards} card{openCards === 1 ? '' : 's'} waiting
+              </button>
+            )}
           </div>
           <p className="text-xs text-gray-500 font-mono mt-1 truncate">{task.work_dir}</p>
           {run?.branch && (
@@ -144,11 +167,16 @@ export function TaskCard({ task, depth = 0, onRefresh, onOpenTask }) {
               {busy === 'retry' ? 'Retrying...' : 'Retry'}
             </button>
           )}
+          {canCleanup && task.status !== 'dropped' && (
+            <button onClick={act('merge', () => api.askMerge(task.id))} disabled={!!busy} className={plain}
+              title="Ask on a card whether to merge this branch">
+              Merge…
+            </button>
+          )}
           {canCleanup && (
             <button
-              onClick={act('cleanup', () => api.cleanupRun(run.id),
-                `Delete branch ${run.branch} and its worktree? Work on it that is not merged elsewhere will be lost` +
-                (closed ? '.' : ', and the task will be dropped.'))}
+              onClick={act('cleanup', () => api.askDiscard(task.id))}
+              title="Ask on a card before deleting the branch and its worktree"
               disabled={!!busy}
               className={`${btn} bg-gray-800 text-gray-500 border-gray-700 hover:text-red-400 hover:border-red-800`}>
               Clean up branch

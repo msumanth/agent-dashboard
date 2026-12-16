@@ -24,14 +24,15 @@ export function getTemplate(id) {
   return decode(getDb().prepare('SELECT * FROM templates WHERE id = ?').get(id))
 }
 
-export function createTemplate({ title, prompt, work_dir, git_repo, allowed_tools = [], max_turns = 20, permission_mode = 'default' } = {}) {
+export function createTemplate({ title, prompt, work_dir, git_repo, allowed_tools = [], max_turns = 20, permission_mode = 'default', test_command = null } = {}) {
   if (!title || !prompt || !work_dir) throw fail(400, 'title, prompt, work_dir are required')
   checkPermissionMode(permission_mode)
   const id = randomUUID()
   getDb().prepare(`
-    INSERT INTO templates (id, title, prompt, work_dir, git_repo, allowed_tools, max_turns, permission_mode)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(id, title, prompt, work_dir, git_repo || null, JSON.stringify(allowed_tools), max_turns, permission_mode || 'default')
+    INSERT INTO templates (id, title, prompt, work_dir, git_repo, allowed_tools, max_turns, permission_mode, test_command)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, title, prompt, work_dir, git_repo || null, JSON.stringify(allowed_tools), max_turns, permission_mode || 'default',
+    test_command?.trim() || null)
   return getTemplate(id)
 }
 
@@ -41,7 +42,7 @@ export function updateTemplate(id, changes = {}) {
   checkPermissionMode(changes.permission_mode)
   getDb().prepare(`
     UPDATE templates SET title=?, prompt=?, work_dir=?, git_repo=?, allowed_tools=?, max_turns=?, permission_mode=?,
-      updated_at=datetime('now') WHERE id=?
+      test_command=?, updated_at=datetime('now') WHERE id=?
   `).run(
     changes.title ?? t.title,
     changes.prompt ?? t.prompt,
@@ -50,6 +51,7 @@ export function updateTemplate(id, changes = {}) {
     changes.allowed_tools !== undefined ? JSON.stringify(changes.allowed_tools) : t.allowed_tools,
     changes.max_turns ?? t.max_turns,
     changes.permission_mode ?? t.permission_mode ?? 'default',
+    changes.test_command !== undefined ? (changes.test_command?.trim() || null) : t.test_command,
     id
   )
   return getTemplate(id)
@@ -66,6 +68,7 @@ export function deleteTemplate(id) {
 export function specFromTemplate(t) {
   return {
     title: t.title, prompt: t.prompt, work_dir: t.work_dir, git_repo: t.git_repo,
-    allowed_tools: t.allowed_tools, max_turns: t.max_turns, permission_mode: t.permission_mode
+    allowed_tools: t.allowed_tools, max_turns: t.max_turns, permission_mode: t.permission_mode,
+    test_command: t.test_command
   }
 }
