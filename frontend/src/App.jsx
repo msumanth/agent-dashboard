@@ -3,6 +3,7 @@ import { api } from './api'
 import { TaskCard } from './components/TaskCard'
 import { TemplateCard } from './components/TemplateCard'
 import { TaskForm } from './components/TaskForm'
+import { CardStack } from './components/CardStack'
 import { useWsEvent } from './useWebSocket'
 
 const TASK_FILTERS = ['all', 'open', 'active', 'done', 'dropped']
@@ -31,6 +32,7 @@ export default function App() {
   const [view, setView] = useState('tasks') // tasks | templates
   const [tasks, setTasks] = useState([])
   const [templates, setTemplates] = useState([])
+  const [cards, setCards] = useState([])
   const [loading, setLoading] = useState(true)
   const [modal, setModal] = useState(null) // null | { mode: 'create' | 'edit', template? }
   const [filter, setFilter] = useState('active')
@@ -38,9 +40,10 @@ export default function App() {
 
   const load = useCallback(async () => {
     try {
-      const [t, tpl] = await Promise.all([api.getTasks(), api.getTemplates()])
+      const [t, tpl, c] = await Promise.all([api.getTasks(), api.getTemplates(), api.getCards()])
       setTasks(t)
       setTemplates(tpl)
+      setCards(c)
     } catch (err) {
       console.error('Failed to load:', err)
     } finally {
@@ -52,6 +55,17 @@ export default function App() {
 
   // Refresh on run status changes
   useWsEvent('run_update', () => { load() })
+  useWsEvent('card_update', () => { load() })
+
+  const tasksById = new Map(tasks.map(t => [t.id, t]))
+  const openCardsByTask = new Map()
+  for (const c of cards) {
+    if (c.status === 'open' && c.task_id) openCardsByTask.set(c.task_id, (openCardsByTask.get(c.task_id) || 0) + 1)
+  }
+  const showCards = () => {
+    setView('tasks')
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
 
   const runningCount = tasks.filter(t => t.activity === 'running').length
 
@@ -159,7 +173,9 @@ export default function App() {
         {loading ? (
           <div className="text-gray-600 text-sm">Loading...</div>
         ) : view === 'tasks' ? (
-          visibleTasks.length === 0 ? (
+          <>
+          <CardStack cards={cards} tasksById={tasksById} onOpenTask={openTask} onChanged={load} />
+          {visibleTasks.length === 0 ? (
             <div className="text-center py-24">
               <p className="text-gray-600 text-sm mb-4">
                 {tasks.length === 0
@@ -179,11 +195,13 @@ export default function App() {
             <div className="space-y-3 max-w-4xl mx-auto">
               {visibleTasks.map(({ task, depth }) => (
                 <div key={task.id} id={`task-${task.id}`}>
-                  <TaskCard task={task} depth={depth} onRefresh={load} onOpenTask={openTask} />
+                  <TaskCard task={task} depth={depth} onRefresh={load} onOpenTask={openTask}
+                    openCards={openCardsByTask.get(task.id) || 0} onShowCards={showCards} />
                 </div>
               ))}
             </div>
-          )
+          )}
+          </>
         ) : visibleTemplates.length === 0 ? (
           <div className="text-center py-24">
             <p className="text-gray-600 text-sm mb-4">{templates.length === 0 ? 'No templates yet.' : 'No templates match the search.'}</p>

@@ -4,6 +4,7 @@ import { ClaudeCliSession, PERMISSION_MODES } from './session/claudeCli.js'
 import { randomUUID } from 'crypto'
 import * as tasks from './tasks/taskService.js'
 import { RETRY_BASE } from './tasks/policy.js'
+import * as cards from './cards/cardService.js'
 
 export { PERMISSION_MODES }
 
@@ -49,6 +50,11 @@ function broadcastAll(message) {
   }
 }
 
+// Every card change reaches every client, so the card stack stays current
+cards.onChange(({ card, change }) => {
+  broadcastAll({ type: 'card_update', cardId: card.id, taskId: card.task_id, status: card.status, change })
+})
+
 /** Session options for a task row. */
 export function sessionOptionsForTask(task) {
   return {
@@ -67,6 +73,35 @@ export function getActiveRuns() {
 }
 
 const fail = (statusCode, message) => Object.assign(new Error(message), { statusCode })
+
+// Turn listeners: fn({ phase: 'start' | 'end', taskId, runId, branch, status }).
+// End listeners are awaited before the run is reported finished.
+const turnListeners = new Set()
+
+export function onTurn(fn) {
+  turnListeners.add(fn)
+  return () => turnListeners.delete(fn)
+}
+
+async function notifyTurn(event) {
+  for (const fn of turnListeners) {
+    try { await fn(event) } catch (err) { console.error(`turn listener failed: ${err.message}`) }
+  }
+}
+
+// Tasks whose branch is being merged or discarded: no new turn may start meanwhile
+const settling = new Set()
+
+/** Run fn while holding the task against new turns. Refuses if already held. */
+export async function whileSettling(taskId, fn) {
+  if (settling.has(taskId)) throw fail(409, 'A merge or discard is already in progress for this task')
+  settling.add(taskId)
+  try {
+    return await fn()
+  } finally {
+    settling.delete(taskId)
+  }
+}
 
 /**
  * Start an open task: create its run, worktree and a new Claude session.
@@ -147,6 +182,7 @@ export async function continueRun(runId, prompt) {
   const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(run.task_id)
   if (!task) throw fail(404, 'Task not found')
   if (task.status !== 'active') throw fail(409, `Task is ${task.status}; only an active task can be continued`)
+  if (settling.has(task.id)) throw fail(409, 'A merge or discard is in progress for this task')
 
   const worktreePath = run.worktree_path || task.work_dir
   try {
@@ -171,6 +207,7 @@ function runTurn({ runId, task, worktreePath, branch, session, prompt, resume })
   activeRuns.set(runId, { session, taskId: task.id, workDir: task.work_dir, worktreePath, branch })
   emit(runId, { type: 'prompt', content: prompt })
   tasks.recordEvent(task.id, 'user', 'turn_started', { run_id: runId, prompt, resume })
+  notifyTurn({ phase: 'start', taskId: task.id, runId, branch })
 
   const finish = async ({ code, error: spawnError }) => {
     if (spawnError) {
@@ -187,9 +224,12 @@ function runTurn({ runId, task, worktreePath, branch, session, prompt, resume })
       ? 'stopped'
       : (code === 0 && !spawnError ? 'completed' : 'failed')
 
+    tasks.recordEvent(task.id, 'host', 'turn_ended', { run_id: runId, status: finalStatus, committed })
+    // e.g. raise the merge card, so it is up by the time the run reads as finished
+    await notifyTurn({ phase: 'end', taskId: task.id, runId, branch, status: finalStatus })
+
     db.prepare(`UPDATE runs SET status=?, ended_at=datetime('now'), pid=NULL WHERE id=?`).run(finalStatus, runId)
     activeRuns.delete(runId)
-    tasks.recordEvent(task.id, 'host', 'turn_ended', { run_id: runId, status: finalStatus, committed })
 
     broadcast(runId, { type: 'status', runId, status: finalStatus })
     broadcastAll({ type: 'run_update', runId, status: finalStatus })
@@ -297,6 +337,8 @@ export async function cleanupRun(runId) {
   if (task && (task.status === 'open' || task.status === 'active')) {
     tasks.closeTask(task.id, 'dropped', { reason: 'discarded' })
   }
+  // Cards about this branch can no longer be acted on
+  cards.dismissOpenForTask(run.task_id, { reason: 'branch cleaned up' })
   broadcastAll({ type: 'run_update', runId, status: run.status, branch_deleted: true })
   return db.prepare('SELECT * FROM runs WHERE id = ?').get(runId)
 }

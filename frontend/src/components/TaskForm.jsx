@@ -16,7 +16,8 @@ const EMPTY = {
   git_repo: '',
   allowed_tools: [],
   max_turns: 20,
-  permission_mode: 'default'
+  permission_mode: 'default',
+  test_command: ''
 }
 
 export function TaskForm({ task, onSave, onRunOnce, onCancel }) {
@@ -32,7 +33,8 @@ export function TaskForm({ task, onSave, onRunOnce, onCancel }) {
         git_repo: task.git_repo || '',
         allowed_tools: task.allowed_tools || [],
         max_turns: task.max_turns ?? 20,
-        permission_mode: task.permission_mode || 'default'
+        permission_mode: task.permission_mode || 'default',
+        test_command: task.test_command || ''
       })
     } else {
       setForm(EMPTY)
@@ -90,6 +92,16 @@ export function TaskForm({ task, onSave, onRunOnce, onCancel }) {
           value={form.git_repo}
           onChange={e => set('git_repo', e.target.value)}
           placeholder="https://github.com/org/repo"
+        />
+      </div>
+
+      <div>
+        <label className="block text-xs text-gray-400 mb-1">Test command (optional — runs in the agent's worktree before a merge)</label>
+        <input
+          className="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2 text-sm font-mono focus:outline-none focus:border-blue-500"
+          value={form.test_command}
+          onChange={e => set('test_command', e.target.value)}
+          placeholder="npm test"
         />
       </div>
 

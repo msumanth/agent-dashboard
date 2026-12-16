@@ -165,6 +165,61 @@ export async function deleteBranch(workDir, branch, worktreePath) {
   }
 }
 
+/** The branch checked out in workDir, or null when HEAD is detached. */
+export async function currentBranch(workDir) {
+  try {
+    const { stdout } = await git(['symbolic-ref', '--quiet', '--short', 'HEAD'], workDir)
+    return stdout.trim() || null
+  } catch {
+    return null
+  }
+}
+
+/** Tracked files with changes (staged or not) in workDir; untracked files are ignored. */
+export async function trackedChanges(workDir) {
+  const { stdout } = await git(['status', '--porcelain', '--untracked-files=no'], workDir)
+  return stdout.split('\n').filter(Boolean)
+}
+
+/** Commits on branch that base does not have, oldest first: [{ sha, subject }]. */
+export async function commitsAhead(workDir, base, branch) {
+  const { stdout } = await git(['log', '--reverse', '--format=%h%x09%s', `${base}..${branch}`], workDir)
+  return stdout.split('\n').filter(Boolean).map(line => {
+    const [sha, ...rest] = line.split('\t')
+    return { sha, subject: rest.join('\t') }
+  })
+}
+
+/** One-line summary of what branch changes against base ("3 files changed, ..."). */
+export async function diffSummary(workDir, base, branch) {
+  const { stdout } = await git(['diff', '--shortstat', `${base}...${branch}`], workDir)
+  return stdout.trim()
+}
+
+export function branchExists(workDir, branch) {
+  return git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], workDir).then(() => true, () => false)
+}
+
+/**
+ * Merge branch into the branch checked out in workDir with a merge commit.
+ * On a conflict the merge is aborted, leaving the checkout as it was.
+ * Returns the merge commit's sha. Throws with the reason.
+ */
+export async function mergeNoFf(workDir, branch, message) {
+  // Use the fallback identity only when the user has none configured
+  const hasIdentity = await git(['config', 'user.email'], workDir).then(r => !!r.stdout.trim(), () => false)
+  const args = [...(hasIdentity ? [] : FALLBACK_IDENTITY), 'merge', '--no-ff', '--no-edit', '-m', message, branch]
+  try {
+    await git(args, workDir)
+  } catch (err) {
+    try { await git(['merge', '--abort'], workDir) } catch {}
+    const detail = `${err.stdout || ''}${err.stderr || ''}`.trim() || err.message
+    throw new Error(`git merge failed: ${detail}`)
+  }
+  const { stdout } = await git(['rev-parse', '--short', 'HEAD'], workDir)
+  return stdout.trim()
+}
+
 /**
  * List all worktrees for a repo.
  */

@@ -1,5 +1,6 @@
 import { getDb } from '../db.js'
 import * as tasks from '../tasks/taskService.js'
+import * as cards from '../cards/cardService.js'
 import { PERMISSION_MODES } from '../session/claudeCli.js'
 import { startTask, retryTask, stopRun, continueRun, cleanupRun, getRunLogs } from '../agents.js'
 
@@ -37,14 +38,14 @@ export default async function taskRoutes(app) {
   // An ad-hoc task (no template). { start: true } starts it at once.
   app.post('/api/tasks', handle(async (req) => {
     const { title, prompt, work_dir, git_repo, allowed_tools = [], max_turns = 20, permission_mode = 'default',
-      parent_id = null, start_policy = 'on-request', start = false } = req.body || {}
+      test_command = null, parent_id = null, start_policy = 'on-request', start = false } = req.body || {}
     if (permission_mode && !PERMISSION_MODES.includes(permission_mode)) {
       const err = new Error(`permission_mode must be one of ${PERMISSION_MODES.join(', ')}`)
       err.statusCode = 400
       throw err
     }
     const task = tasks.createTask(
-      { title, prompt, work_dir, git_repo, allowed_tools, max_turns, permission_mode },
+      { title, prompt, work_dir, git_repo, allowed_tools, max_turns, permission_mode, test_command },
       { parentId: parent_id, startPolicy: start_policy }
     )
     if (start) return startTask(task.id)
@@ -62,6 +63,7 @@ export default async function taskRoutes(app) {
 
   app.post('/api/tasks/:id/drop', handle(async (req) => {
     tasks.closeTask(req.params.id, 'dropped', { reason: req.body?.reason || 'dropped' })
+    cards.dismissOpenForTask(req.params.id, { reason: 'task dropped' })
     return tasks.getTask(req.params.id)
   }))
 

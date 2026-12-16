@@ -139,6 +139,23 @@ test('WS: every connected client gets run_update, once, without subscribing', as
   assert.deepEqual(updates.map(m => m.status), ['running', 'failed'])
 })
 
+test('WS: every connected client hears about card changes', async () => {
+  const cards = await import('../src/cards/cardService.js')
+  const ws = new WebSocket(`ws://127.0.0.1:${wsPort}`, { origin: UI })
+  const got = []
+  ws.on('message', d => got.push(JSON.parse(d.toString())))
+  await new Promise(r => ws.once('open', r))
+
+  const card = cards.raiseCard({ kind: 'note', title: 'hello' })
+  cards.dismissCard(card.id)
+  for (let i = 0; i < 50 && got.filter(m => m.type === 'card_update').length < 2; i++) {
+    await new Promise(r => setTimeout(r, 20))
+  }
+  ws.close()
+  assert.deepEqual(got.filter(m => m.type === 'card_update').map(m => [m.cardId, m.change, m.status]),
+    [[card.id, 'raised', 'open'], [card.id, 'dismissed', 'dismissed']])
+})
+
 test('WS: foreign Host is refused', async () => {
   assert.equal(await connect({ host: `evil.example.com:${wsPort}` }), 403)
   assert.equal(await connect({ host: 'localhost:9' }), 403)

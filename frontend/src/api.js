@@ -36,5 +36,12 @@ export const api = {
   cleanupRun: (runId)            => req('POST',   `/runs/${runId}/cleanup`),
   continueRun: (runId, prompt)   => req('POST',   `/runs/${runId}/continue`, { prompt }),
   getRun:   (runId)              => req('GET',    `/runs/${runId}`),
-  getLogs:  (runId, offset = 0)  => req('GET',    `/runs/${runId}/logs?offset=${offset}`)
+  getLogs:  (runId, offset = 0)  => req('GET',    `/runs/${runId}/logs?offset=${offset}`),
+
+  // Cards: what the host asks or tells you; a click on an action is the answer
+  getCards:    (limit = 50)      => req('GET',    `/cards?limit=${limit}`),
+  answerCard:  (id, action)      => req('POST',   `/cards/${id}/answer`, { action }),
+  dismissCard: (id)              => req('POST',   `/cards/${id}/dismiss`),
+  askMerge:    (taskId)          => req('POST',   `/tasks/${taskId}/cards/merge`),
+  askDiscard:  (taskId)          => req('POST',   `/tasks/${taskId}/cards/discard`)
 }
