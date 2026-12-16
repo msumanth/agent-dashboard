@@ -4,6 +4,7 @@ import { createWsServer, DEFAULT_WS_PORT } from './ws.js'
 import { sweepStaleWorktrees, reconcileAfterRestart } from './agents.js'
 import { returnUnacked } from './inbox/inboxService.js'
 import { setReportApiBase } from './mcp/config.js'
+import { requestTick, startTicker } from './tasks/dispatcher.js'
 
 const PORT = Number(process.env.PORT) || DEFAULT_API_PORT
 const WS_PORT = Number(process.env.WS_PORT) || DEFAULT_WS_PORT
@@ -24,5 +25,9 @@ await createWsServer({ port: WS_PORT })
 await app.listen({ port: PORT, host: '127.0.0.1' })
 // Agents' report tool posts back to this address
 setReportApiBase(`http://127.0.0.1:${PORT}`)
+// Start tasks that became ready while the backend was down, then keep checking
+const autoStarted = await requestTick('boot')
+if (autoStarted.length) console.log(`Started ${autoStarted.length} ready task(s)`)
+startTicker()
 console.log(`API  → http://127.0.0.1:${PORT}`)
 console.log(`WS   → ws://127.0.0.1:${WS_PORT}`)

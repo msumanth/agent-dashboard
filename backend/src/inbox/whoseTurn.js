@@ -12,6 +12,10 @@
  *                  answered: the human answered it (card answered or a message sent since)
  *   openCards      open cards about the task
  *   pendingSteers  the human's messages waiting for the agent to be idle
+ *   startPolicy    on-request | when-ready (open tasks)
+ *   gate           what the task waits on besides blockers ('captain' = held by the human) or null
+ *   blockersOpen   blockers not done yet (open or active)
+ *   deadWaits      blockers that were dropped: they will never be done
  *
  * Whose: captain (the human) | worker (the task's agent) | host (the app
  * must act: deliver queued messages) | nobody.
@@ -21,6 +25,10 @@ export const WHOSE = ['captain', 'worker', 'host', 'nobody']
 
 export const RULES = [
   { name: 'rule:closed',        whose: 'nobody',  test: f => f.taskStatus === 'done' || f.taskStatus === 'dropped' },
+  { name: 'rule:held',          whose: 'captain', test: f => f.taskStatus === 'open' && !!f.gate },
+  { name: 'rule:dead-wait',     whose: 'captain', test: f => f.taskStatus === 'open' && f.deadWaits > 0 },
+  { name: 'rule:waiting-on-blockers', whose: 'nobody', test: f => f.taskStatus === 'open' && f.startPolicy === 'when-ready' && f.blockersOpen > 0 },
+  { name: 'rule:ready-to-start', whose: 'host',  test: f => f.taskStatus === 'open' && f.startPolicy === 'when-ready' },
   { name: 'rule:not-started',   whose: 'captain', test: f => f.taskStatus === 'open' },
   { name: 'rule:worker-running', whose: 'worker', test: f => f.running },
   { name: 'rule:needs-captain', whose: 'captain', test: f => f.report?.kind === 'needs_captain' && !f.report.answered },
@@ -36,7 +44,10 @@ export const RULES = [
   { name: 'rule:no-report',     whose: 'captain', test: () => true },
 ]
 
-const DEFAULTS = { taskStatus: 'active', running: false, lastTurn: null, report: null, openCards: 0, pendingSteers: 0 }
+const DEFAULTS = {
+  taskStatus: 'active', running: false, lastTurn: null, report: null, openCards: 0, pendingSteers: 0,
+  startPolicy: 'on-request', gate: null, blockersOpen: 0, deadWaits: 0
+}
 
 /** Returns { whose, rule }. */
 export function whoseTurn(facts) {
