@@ -3,6 +3,8 @@ import taskRoutes from './routes/tasks.js'
 import templateRoutes from './routes/templates.js'
 import cardRoutes from './routes/cards.js'
 import inboxRoutes from './routes/inbox.js'
+// Registers the idle ladder's turn and tick hooks and its card effects
+import './inbox/ladder.js'
 import { isAllowedHost, isAllowedOrigin, uiOrigins } from './security.js'
 
 export const DEFAULT_API_PORT = 3001

@@ -202,6 +202,13 @@ function migrate(db) {
   // Turns taken on a run (a report belongs to one), and the secret its report tool presents
   addColumn(db, 'runs', 'turns', 'INTEGER DEFAULT 0')
   addColumn(db, 'runs', 'report_token', 'TEXT')
+  // The idle ladder (inbox/ladder.js): when the run went idle (ms since epoch,
+  // null while a turn runs), the rung reached (0 none, 1 nudged, 2 woken,
+  // 3 stall card), when it last climbed, and how many nudges in all
+  addColumn(db, 'runs', 'idle_since_ms', 'INTEGER')
+  addColumn(db, 'runs', 'ladder_rung', 'INTEGER DEFAULT 0')
+  addColumn(db, 'runs', 'ladder_at_ms', 'INTEGER')
+  addColumn(db, 'runs', 'ladder_count', 'INTEGER DEFAULT 0')
 
   // What an open/active task waits on besides its blockers (e.g. 'captain': held by the human)
   addColumn(db, 'tasks', 'gate', 'TEXT')
@@ -260,20 +267,28 @@ function migrateTasksToTemplates(db) {
 
 /**
  * Runs left in 'running' or 'pending' when the backend starts belong to a
- * previous process that is gone, so nothing will ever finish them. Mark them
- * failed. Returns the ids of the runs it changed.
+ * previous process that is gone, so nothing will ever finish them. A run
+ * with a Claude session (and its branch) can be resumed: mark it
+ * 'interrupted' and put it on the idle ladder, which resumes it. Any other
+ * is marked failed. Returns [{ id, status }] for the runs it changed.
  */
-export function reconcileStaleRuns(database = getDb()) {
-  const stale = database.prepare(`SELECT id FROM runs WHERE status IN ('running', 'pending')`).all()
+export function reconcileStaleRuns(database = getDb(), now = Date.now()) {
+  const stale = database.prepare(`SELECT id, claude_session_id, branch_deleted_at FROM runs
+                                  WHERE status IN ('running', 'pending')`).all()
   if (stale.length === 0) return []
 
   const update = database.prepare(
-    `UPDATE runs SET status='failed', pid=NULL, ended_at=COALESCE(ended_at, datetime('now')) WHERE id=?`
+    `UPDATE runs SET status=?, pid=NULL, ended_at=COALESCE(ended_at, datetime('now')),
+            idle_since_ms=?, ladder_rung=0, ladder_at_ms=NULL WHERE id=?`
   )
   const log = database.prepare(`INSERT INTO log_entries (run_id, type, content) VALUES (?, 'error', ?)`)
-  for (const { id } of stale) {
-    update.run(id)
-    log.run(id, 'Run marked failed: the backend restarted while this run was active.')
-  }
-  return stale.map(r => r.id)
+  return stale.map(({ id, claude_session_id, branch_deleted_at }) => {
+    const resumable = !!claude_session_id && !branch_deleted_at
+    const status = resumable ? 'interrupted' : 'failed'
+    update.run(status, resumable ? now : null, id)
+    log.run(id, resumable
+      ? 'Turn cut off: the backend restarted while this run was active. It will be resumed.'
+      : 'Run marked failed: the backend restarted while this run was active.')
+    return { id, status }
+  })
 }

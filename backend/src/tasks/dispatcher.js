@@ -21,6 +21,12 @@ let again = false
 let timer = null
 let enabled = true
 
+// Others that run on the same tick (the idle ladder): fn(reason), awaited in order
+const tickHooks = []
+export function onTick(fn) {
+  tickHooks.push(fn)
+}
+
 /** Turn automatic starts off or on (tests that examine the ready query alone). */
 export function setEnabled(on) {
   enabled = !!on
@@ -58,13 +64,16 @@ export function settled() {
 
 async function tickOnce(reason) {
   const started = []
+  for (const fn of tickHooks) {
+    try { await fn(reason) } catch (err) { console.error(`tick hook failed: ${err.message}`) }
+  }
   for (const task of tasks.readyTasks()) {
     if (getActiveRuns().length >= limit('maxRunningAgents')) break
     // Nothing awaits between this check and startTask's claim
     if (isStarting(task.id) || tasks.getTaskRow(task.id)?.status !== 'open') continue
     tasks.recordEvent(task.id, 'host', 'auto_started', { rule: READY_RULE, why: READY_WHY, trigger: reason })
     try {
-      await startTask(task.id)
+      await startTask(task.id, { actor: 'host' })
       started.push(task.id)
     } catch (err) {
       tasks.recordEvent(task.id, 'host', 'auto_start_failed', { reason: err.message })

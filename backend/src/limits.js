@@ -17,11 +17,25 @@ export const LIMITS = {
       'API account. Past a handful at once the CPU, memory and rate limits slow every agent down. ' +
       'Only automatic starts wait for a free slot; a start you ask for is never held.'
   },
+  idleNudgeMs: {
+    env: 'TASKBOARD_IDLE_NUDGE_MS',
+    default: 10 * 60_000,
+    reason: 'How long an idle agent may owe a move (it ended a turn without reporting, said it would check back, ' +
+      'or was cut off) before the host nudges it with one short message. Shorter wastes turns on agents ' +
+      'that were about to be answered; a run cut off by a restart is resumed at once.'
+  },
+  stallCardMs: {
+    env: 'TASKBOARD_STALL_CARD_MS',
+    default: 15 * 60_000,
+    reason: 'How long after a nudge, with still no sign of progress, before one stall card asks you what to do. ' +
+      'The card is raised once per stall; you are never asked twice about the same one.'
+  },
   readyTickMs: {
     env: 'TASKBOARD_TICK_MS',
     default: 5000,
-    reason: 'How often the host re-runs the ready query as a safety net. Changes (a task closing, a link, ' +
-      'a gate, a turn ending) already run it at once, so this only bounds how long a missed event can delay a start.'
+    reason: 'How often the shared tick runs as a safety net: the ready query, then the idle ladder. Changes ' +
+      '(a task closing, a link, a gate, a turn ending) already run it at once, so this bounds how late a missed ' +
+      'event can make a start, and how far past its limit a nudge or stall card can come.'
   }
 }
 

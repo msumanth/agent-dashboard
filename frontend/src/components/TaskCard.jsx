@@ -34,7 +34,12 @@ const EVENT_LABELS = {
   start_policy_changed: 'start policy',
   auto_started: 'started by itself',
   auto_start_failed: 'auto-start failed',
+  ladder_climbed: 'idle ladder',
+  ladder_reset: 'idle ladder reset',
+  ladder_parked: 'stopped nudging',
 }
+
+const RUNG_WORDS = { 1: 'nudged the agent', 2: 'woke the orchestrator', 3: 'raised a stall card' }
 
 const LINK_WORDS = {
   blocks:   ['blocks', 'blocked by'],
@@ -58,6 +63,10 @@ const RULE_STYLE = {
   'rule:waiting-on-blockers': ['waiting on blockers', 'text-gray-400 bg-gray-800/50 border-gray-700'],
   'rule:held':                ['held by you', 'text-amber-300 bg-amber-500/10 border-amber-500/30'],
   'rule:dead-wait':           ['a blocker was dropped', 'text-red-300 bg-red-500/10 border-red-500/30'],
+  // Idle, but the agent owes the next move: the idle ladder watches these
+  'rule:no-report':           ['agent owes a report', 'text-blue-300/80 bg-blue-500/5 border-blue-500/20'],
+  'rule:check-back':          ['agent will check back', 'text-blue-300/80 bg-blue-500/5 border-blue-500/20'],
+  'rule:turn-interrupted':    ['cut off by a restart', 'text-blue-300/80 bg-blue-500/5 border-blue-500/20'],
 }
 
 const REPORT_LABELS = { finished: 'finished', needs_captain: 'needs you', check_back: 'will check back', stop: 'stopped' }
@@ -81,7 +90,7 @@ function eventDetail(e) {
     case 'merge_refused': return `${p.stage}: ${p.reason}`
     case 'discard_failed': return p.reason || ''
     case 'reported': return `${REPORT_LABELS[p.kind] || p.kind}: ${p.summary || ''}`
-    case 'whose_turn': return `${WHOSE_STYLE[p.whose]?.[0] || p.whose} (${p.rule})`
+    case 'whose_turn': return `${(RULE_STYLE[p.rule] || WHOSE_STYLE[p.whose])?.[0] || p.whose} (${p.rule})`
     case 'message_queued': return p.text ? `“${p.text}”` : ''
     case 'messages_delivered': return `${p.seqs?.length || 0} as ${p.turn}`
     case 'delivery_failed': return p.reason || ''
@@ -91,6 +100,8 @@ function eventDetail(e) {
     case 'start_policy_changed': return POLICY_WORDS[p.to] || p.to
     case 'auto_started': return `${p.rule}: ${p.why}`
     case 'auto_start_failed': return p.reason || ''
+    case 'ladder_climbed': return `${RUNG_WORDS[p.rung] || `rung ${p.rung}`} (${p.rule}, because ${p.because}${p.idle_ms ? ` after ${p.idle_ms < 90_000 ? `${Math.round(p.idle_ms / 1000)} s` : `${Math.round(p.idle_ms / 60_000)} min`} idle` : ''})`
+    case 'ladder_reset': return p.because || ''
     default: return ''
   }
 }

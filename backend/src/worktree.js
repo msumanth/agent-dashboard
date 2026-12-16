@@ -128,7 +128,11 @@ async function isWorktreeRoot(path) {
  */
 export async function sweepWorktrees(workDir, keepRunIds) {
   const root = join(workDir, '.worktrees')
-  if (!existsSync(root) || !isGitRepo(workDir)) return []
+  if (!isGitRepo(workDir)) return []
+  // Forget worktrees whose folders are gone (deleted by hand, or a crash mid-removal),
+  // so their branches can be checked out and deleted again
+  try { await git(['worktree', 'prune'], workDir) } catch {}
+  if (!existsSync(root)) return []
   const removed = []
   for (const name of readdirSync(root)) {
     if (keepRunIds.has(name)) continue

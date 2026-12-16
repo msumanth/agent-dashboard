@@ -6,7 +6,8 @@
  * Facts:
  *   taskStatus     open | active | done | dropped
  *   running        a turn is running (or about to)
- *   lastTurn       how the latest turn ended: completed | failed | stopped | null
+ *   lastTurn       how the latest turn ended: completed | failed | stopped | interrupted | null
+ *                  (interrupted: the backend restarted mid-turn and the session can be resumed)
  *   report         the latest turn's report: { kind, answered } or null
  *                  kind: finished | needs_captain | check_back | stop;
  *                  answered: the human answered it (card answered or a message sent since)
@@ -19,6 +20,10 @@
  *
  * Whose: captain (the human) | worker (the task's agent) | host (the app
  * must act: deliver queued messages) | nobody.
+ *
+ * An idle task whose turn is the worker's is on the idle ladder
+ * (inbox/ladder.js): left that way too long, the host nudges the agent, then
+ * raises one stall card. So a worker row is a promise the agent owes a move.
  */
 
 export const WHOSE = ['captain', 'worker', 'host', 'nobody']
@@ -38,10 +43,12 @@ export const RULES = [
   { name: 'rule:captain-card',  whose: 'captain', test: f => f.openCards > 0 },
   { name: 'rule:finished',      whose: 'captain', test: f => f.report?.kind === 'finished' },
   { name: 'rule:worker-stop',   whose: 'captain', test: f => f.report?.kind === 'stop' },
-  { name: 'rule:check-back',    whose: 'nobody',  test: f => f.report?.kind === 'check_back' },
+  { name: 'rule:check-back',    whose: 'worker',  test: f => f.report?.kind === 'check_back' },
+  { name: 'rule:turn-interrupted', whose: 'worker', test: f => f.lastTurn === 'interrupted' },
   { name: 'rule:turn-failed',   whose: 'captain', test: f => f.lastTurn === 'failed' },
   { name: 'rule:stopped',       whose: 'captain', test: f => f.lastTurn === 'stopped' },
-  { name: 'rule:no-report',     whose: 'captain', test: () => true },
+  { name: 'rule:no-report',     whose: 'worker',  test: f => f.lastTurn === 'completed' },
+  { name: 'rule:idle',          whose: 'captain', test: () => true },
 ]
 
 const DEFAULTS = {

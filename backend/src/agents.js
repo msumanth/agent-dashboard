@@ -126,7 +126,7 @@ export async function whileSettling(taskId, fn) {
 // callers (a click and the dispatcher) can never both start one task
 const starting = new Set()
 
-export async function startTask(taskId) {
+export async function startTask(taskId, { actor = 'user' } = {}) {
   const db = getDb()
   const task = tasks.getTaskRow(taskId)
   if (!task) throw fail(404, 'Task not found')
@@ -135,13 +135,13 @@ export async function startTask(taskId) {
   }
   starting.add(taskId)
   try {
-    return await startClaimedTask(task)
+    return await startClaimedTask(task, actor)
   } finally {
     starting.delete(taskId)
   }
 }
 
-async function startClaimedTask(task) {
+async function startClaimedTask(task, actor = 'user') {
   const db = getDb()
 
   const runId = randomUUID()
@@ -173,7 +173,7 @@ async function startClaimedTask(task) {
 
   const run = db.prepare('SELECT * FROM runs WHERE id = ?').get(runId)
   const session = new ClaudeCliSession({ cwd: worktreePath, options: sessionOptionsForTask(task, run) })
-  runTurn({ runId, task, worktreePath, branch, session, prompt: task.prompt, resume: false })
+  runTurn({ runId, task, worktreePath, branch, session, prompt: task.prompt, resume: false, actor })
   return { task: tasks.getTask(task.id), run: db.prepare('SELECT * FROM runs WHERE id = ?').get(runId) }
 }
 
@@ -199,7 +199,7 @@ export async function retryTask(taskId) {
  * a new turn on the same run, so one run keeps one branch, session and log.
  * Throws errors with a statusCode for the HTTP layer.
  */
-export async function continueRun(runId, prompt) {
+export async function continueRun(runId, prompt, { actor = 'user' } = {}) {
   const db = getDb()
   if (typeof prompt !== 'string' || !prompt.trim()) throw fail(400, 'prompt is required')
 
@@ -231,17 +231,18 @@ export async function continueRun(runId, prompt) {
     options: sessionOptionsForTask(task, db.prepare('SELECT * FROM runs WHERE id = ?').get(runId)),
     sessionId: run.claude_session_id
   })
-  return runTurn({ runId, task, worktreePath, branch: run.branch, session, prompt: prompt.trim(), resume: true })
+  return runTurn({ runId, task, worktreePath, branch: run.branch, session, prompt: prompt.trim(), resume: true, actor })
 }
 
 /** Run one turn of a session and keep the run row, log and clients in step. */
-function runTurn({ runId, task, worktreePath, branch, session, prompt, resume }) {
+// actor: who began the turn on the timeline (user, or host for the dispatcher and the idle ladder)
+function runTurn({ runId, task, worktreePath, branch, session, prompt, resume, actor = 'user' }) {
   const db = getDb()
   db.prepare('UPDATE runs SET turns = COALESCE(turns, 0) + 1 WHERE id = ?').run(runId)
   const turn = db.prepare('SELECT turns FROM runs WHERE id = ?').get(runId).turns
   activeRuns.set(runId, { session, taskId: task.id, workDir: task.work_dir, worktreePath, branch, turn })
   emit(runId, { type: 'prompt', content: prompt })
-  tasks.recordEvent(task.id, 'user', 'turn_started', { run_id: runId, prompt, resume, turn })
+  tasks.recordEvent(task.id, actor, 'turn_started', { run_id: runId, prompt, resume, turn })
   notifyTurn({ phase: 'start', taskId: task.id, runId, turn, branch })
 
   const finish = async ({ code, error: spawnError }) => {
@@ -296,17 +297,18 @@ function runTurn({ runId, task, worktreePath, branch, session, prompt, resume })
 }
 
 /**
- * At startup: fail runs a previous process left running (see db.js) and
- * note it on each task's timeline. Returns the run ids.
+ * At startup: settle runs a previous process left running (see db.js):
+ * interrupted (resumable, the idle ladder resumes them) or failed. Notes it
+ * on each task's timeline. Returns [{ id, status }].
  */
 export function reconcileAfterRestart() {
   const db = getDb()
-  const ids = reconcileStaleRuns(db)
-  for (const id of ids) {
+  const changed = reconcileStaleRuns(db)
+  for (const { id, status } of changed) {
     const run = db.prepare('SELECT task_id FROM runs WHERE id = ?').get(id)
-    if (run) tasks.recordEvent(run.task_id, 'host', 'turn_ended', { run_id: id, status: 'failed', reason: 'backend restarted' })
+    if (run) tasks.recordEvent(run.task_id, 'host', 'turn_ended', { run_id: id, status, reason: 'backend restarted' })
   }
-  return ids
+  return changed
 }
 
 /**

@@ -16,6 +16,7 @@ A developer dashboard for running and monitoring multiple Claude Code CLI agents
 - Agents report through a `report` tool (finished / needs you / will check back / stopped); reports land in your **Inbox**, and a question with options becomes a card whose answer goes back to the agent
 - Message a task's agent at any time: messages wait in its inbox lane and are delivered when it is idle, as the next turn of the same session
 - Every task shows whose move it is (waiting on you / agent working / sending your message / nobody), decided by a rule table from typed facts
+- An idle ladder: an agent that owes a move (ended a turn without reporting, said it would check back, or was cut off by a restart) is nudged once, then you get one stall card. A failed turn raises a card with Retry / Continue / Drop. Turns cut off by a backend restart are resumed
 - Decision cards: when a turn leaves commits on the agent's branch, a card asks whether to merge it, keep working or discard it; merging can run your test command first
 - Filter tasks by status (open / active / done / dropped)
 
@@ -80,6 +81,7 @@ backend/
       reports.js      worker reports, the human's messages (steering) and their delivery
       whoseTurn.js    the whose-turn rule: a pure, ordered table of typed facts
       turnFacts.js    reads those facts for a task
+      ladder.js       the idle ladder (nudge, then one stall card), failed-turn cards, resuming cut-off runs
     mcp/
       reportServer.mjs  the app's MCP server (stdio): the agent's `report` tool
       config.js         the --mcp-config each turn gets
@@ -112,7 +114,7 @@ TaskEvent — task_id, seq, at, actor (user/host), type, payload   (the task's t
 TaskLink — src, dst, kind (blocks: src blocks dst / related / basis: dst builds on src / retry-of)
 Inbox    — seq, lane (captain | worker:<runId>), key (unique), task_id, run_id, turn, kind (report/steer/answer), sender, body, delivered_at, delivery_ref, acked_at
 Card     — task_id, key, kind (decision/note/attention), title, body_md, actions, status (open/answered/dismissed), answer, outcome
-Run    — task_id, pid, status, worktree_path, branch, branch_deleted_at, claude_session_id, started_at, ended_at
+Run    — task_id, pid, status (running/completed/failed/stopped/interrupted), worktree_path, branch, branch_deleted_at, claude_session_id, turns, report_token, idle_since_ms, ladder_rung, ladder_at_ms, ladder_count, started_at, ended_at
 Log    — run_id, type (prompt/system/text/thinking/tool_use/tool_result/tool_error/error/result/raw), content, ts
 ```
 
@@ -128,6 +130,20 @@ A **task** is one piece of work with one run (one conversation, which you can co
 - `dropped` — you gave up on it, or cleaned up its branch while it was open or active.
 
 Done and dropped tasks can't be continued. **Retry** makes a new task with the same settings on a fresh branch from `HEAD`, linked to the original (`retry_of`); the original keeps its status and branch. Every step (created, started, turns, stop, close, retry, cleanup) is added to the task's timeline, shown under ▼.
+
+### The idle ladder
+
+Following the idle-ladder part of `docs/concepts/07`: on every tick (see below) and at boot, `inbox/ladder.js` looks at each active task whose agent is idle and asks the whose-turn rule who owes the next move. Only when it is the agent's (`rule:no-report`: it ended a turn without calling report; `rule:check-back`; `rule:turn-interrupted`) and nothing has happened for longer than a limit does it climb, one rung at a time:
+
+1. **Nudge** (after `TASKBOARD_IDLE_NUDGE_MS`, default 10 min; at once for a turn cut off by a restart): one short message from the host goes to the agent's inbox lane and out as the next turn of the same session.
+2. **Wake the orchestrator**: skipped; there is no orchestrator yet.
+3. **One stall card** (after `TASKBOARD_STALL_CARD_MS` more, default 15 min): *Nudge again* / *Stop nudging* / *Drop task*. One card per stall; putting it away or choosing *Stop nudging* leaves the task alone.
+
+The ladder never acts on your turn (a card is up, a question waits, the last turn failed or you stopped it). Any real activity starts it over: a turn it did not start, or a report. Each rung is a timeline event naming its rung and rule (`ladder:nudge`, `ladder:stall-card`). The agent's chip reads *agent owes a report*, *agent will check back* or *cut off by a restart* while it waits.
+
+A **failed turn** raises an attention card: *Retry* (a new task on a fresh branch), *Continue* (tell this agent its turn failed and let it carry on in the same session; offered when the session exists) or *Drop task*.
+
+**Restarts.** A run left running by a previous backend process is marked `interrupted` when it has a Claude session and a branch, and the ladder resumes it on the first tick (with any messages that were queued for it); otherwise it is marked `failed` as before. At boot `git worktree prune` also drops worktree registrations whose folders are gone, and unused `.worktrees/` folders are removed as before.
 
 ### The task graph and the ready query
 
