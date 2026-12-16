@@ -22,7 +22,22 @@ const EVENT_LABELS = {
   merged: 'merged',
   merge_refused: 'merge refused',
   discard_failed: 'discard failed',
+  reported: 'agent reported',
+  whose_turn: 'whose turn',
+  message_queued: 'message queued',
+  messages_delivered: 'messages delivered',
+  delivery_failed: 'delivery failed',
 }
+
+// Whose move it is on the task, from the backend's whose-turn rule
+const WHOSE_STYLE = {
+  captain: ['waiting on you', 'text-amber-300 bg-amber-500/10 border-amber-500/30'],
+  worker:  ['agent working',  'text-blue-300 bg-blue-500/10 border-blue-500/30'],
+  host:    ['sending your message', 'text-purple-300 bg-purple-500/10 border-purple-500/30'],
+  nobody:  ['nobody',         'text-gray-500 bg-gray-800/50 border-gray-700'],
+}
+
+const REPORT_LABELS = { finished: 'finished', needs_captain: 'needs you', check_back: 'will check back', stop: 'stopped' }
 
 function eventDetail(e) {
   const p = e.payload || {}
@@ -42,6 +57,11 @@ function eventDetail(e) {
     case 'merged': return `${p.branch} → ${p.into} (${p.commit})`
     case 'merge_refused': return `${p.stage}: ${p.reason}`
     case 'discard_failed': return p.reason || ''
+    case 'reported': return `${REPORT_LABELS[p.kind] || p.kind}: ${p.summary || ''}`
+    case 'whose_turn': return `${WHOSE_STYLE[p.whose]?.[0] || p.whose} (${p.rule})`
+    case 'message_queued': return p.text ? `“${p.text}”` : ''
+    case 'messages_delivered': return `${p.seqs?.length || 0} as ${p.turn}`
+    case 'delivery_failed': return p.reason || ''
     default: return ''
   }
 }
@@ -109,6 +129,21 @@ export function TaskCard({ task, depth = 0, onRefresh, onOpenTask, openCards = 0
             <StatusBadge status={task.status} />
             {task.activity && task.status === 'active' && <StatusBadge status={running ? 'running' : 'idle'} />}
             {run && !running && run.status !== 'completed' && <span className="text-xs text-gray-500 font-mono">last turn {run.status}</span>}
+            {task.whose_turn && task.status !== 'done' && task.status !== 'dropped' && (
+              <span title={task.whose_turn.rule}
+                className={`text-xs font-mono border rounded px-1.5 py-0.5 ${WHOSE_STYLE[task.whose_turn.whose]?.[1] || ''}`}>
+                {WHOSE_STYLE[task.whose_turn.whose]?.[0] || task.whose_turn.whose}
+              </span>
+            )}
+            {task.pending_steers > 0 && (
+              <span className="text-xs font-mono text-purple-300/80">
+                ✉ {task.pending_steers} queued
+                {!running && ['rule:stopped', 'rule:turn-failed'].includes(task.whose_turn?.rule) && (
+                  <button onClick={act('deliver', () => api.deliverMessages(task.id))} disabled={!!busy}
+                    className="ml-1 underline hover:text-purple-200">deliver now</button>
+                )}
+              </span>
+            )}
             {openCards > 0 && (
               <button onClick={onShowCards} className="text-xs font-mono text-blue-300 bg-blue-500/10 border border-blue-500/30 rounded px-1.5 py-0.5 hover:bg-blue-500/20">
                 ⚑ {openCards} card{openCards === 1 ? '' : 's'} waiting

@@ -20,6 +20,10 @@ backend/src/
                    boot reconcile and worktree sweep; WebSocket broadcast
   tasks/taskService.js  the only writer of tasks, task_events, task_links; status transitions
   tasks/templates.js    template CRUD
+  inbox/inboxService.js the only writer of the inbox (durable lanes, idempotent keys)
+  inbox/reports.js reports in, the human's messages out (delivered when idle), whose-turn notes
+  inbox/whoseTurn.js pure, ordered rule table: typed facts -> { whose, rule }
+  mcp/reportServer.mjs the agent's `report` tool (stdio MCP server, no dependencies)
   cards/cardService.js  the only writer of cards; validates their shape (a decision has 2-3
                    actions, exactly one default)
   cards/settle.js  merge / discard effects, run on a card click; raises the merge card at turn end
@@ -28,8 +32,10 @@ backend/src/
                    start / resume / abort / subscribe to normalized events
   streamParser.js  pure: stream-json event -> [{ type, content }] log entries
   worktree.js      git worktree create / save (commit leftovers) / recreate / sweep / delete branch
-  routes/          REST endpoints (templates.js, tasks.js, cards.js)
+  routes/          REST endpoints (templates.js, tasks.js, cards.js, inbox.js)
 backend/test/      node:test suites; fixtures/ holds stream-json samples and a fake claude
+                   (FAKE_CLAUDE_MODE edit|fail|hang, FAKE_CLAUDE_DELAY_MS, FAKE_CLAUDE_REPORT to call
+                   the report tool through --mcp-config)
 frontend/src/      React + Vite + Tailwind UI
 ```
 
@@ -47,6 +53,7 @@ frontend/src/      React + Vite + Tailwind UI
 - **Templates don't run; tasks do.** A task has one run. Its `status` (open/active/done/dropped) is set only by `taskService` and only by explicit actions; anything about the process (running, idle, failed) is derived for display, never stored on the task.
 - **One writer per store.** Write tasks, task_events and task_links only through `tasks/taskService.js`, and add an event for every change to a task.
 - **Consent is a click on a card.** Anything that lands or throws away an agent's work (merge, discard) runs only as the effect of an action the human clicked on a host-drawn card; the host dispatches on `action.effect`, never on the action id. Don't add `confirm()` dialogs or other ways to approve. Card bodies are a Markdown subset rendered as text, never HTML.
+- **Whose turn is decided from typed facts.** Add a fact or a row to `whoseTurn.js` (and its table test) rather than reading report text; the order of `RULES` is the rule. Anything an agent must hear goes through an inbox lane with an idempotency key, never a direct `continueRun` from new code.
 - **Schema changes are additive** (`addColumn` in `db.js`), so existing `backend/data/taskboard.db` files keep working. A change that must rewrite data bumps `SCHEMA_VERSION` in `db.js`, runs once in a transaction and backs the file up first (`backupBeforeDataMigration`).
 - **Never interpret natural language with code.** Parse typed fields (stream-json, API payloads) only.
 - **Talk to Claude through the session.** Spawning `claude` or reading its raw output belongs in `session/claudeCli.js` only; the rest of the backend consumes its normalized events.

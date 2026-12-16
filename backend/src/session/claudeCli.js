@@ -24,13 +24,18 @@ export function claudeBin() {
 
 /**
  * CLI arguments for one turn.
- * options: { maxTurns, allowedTools: string[], permissionMode, resumeSessionId }
+ * options: { maxTurns, allowedTools: string[], permissionMode, resumeSessionId,
+ *            mcpConfig: JSON string, appendSystemPrompt, extraAllowedTools: string[] }
  */
 export function buildArgs(prompt, options = {}) {
   const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose']
   if (options.resumeSessionId) args.push('--resume', options.resumeSessionId)
   if (options.maxTurns) args.push('--max-turns', String(options.maxTurns))
-  if (options.allowedTools?.length) args.push('--allowedTools', options.allowedTools.join(','))
+  // --mcp-config takes several values: keep another flag right after it
+  if (options.mcpConfig) args.push('--mcp-config', options.mcpConfig)
+  if (options.appendSystemPrompt) args.push('--append-system-prompt', options.appendSystemPrompt)
+  const allowed = [...(options.allowedTools || []), ...(options.extraAllowedTools || [])]
+  if (allowed.length) args.push('--allowedTools', allowed.join(','))
   const mode = options.permissionMode
   if (mode && mode !== 'default' && PERMISSION_MODES.includes(mode)) {
     args.push('--permission-mode', mode)

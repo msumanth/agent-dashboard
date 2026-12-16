@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto'
 import { getDb } from '../db.js'
+import { whoseTurnFor } from '../inbox/turnFacts.js'
 
 /**
  * The only writer of tasks, task_events and task_links. Every change commits
@@ -131,7 +132,7 @@ function activityOf(task, run) {
 }
 
 function decorate(db, task, { withEvents = false } = {}) {
-  const latest = db.prepare('SELECT * FROM runs WHERE task_id = ? ORDER BY created_at DESC LIMIT 1').get(task.id)
+  const latest = db.prepare('SELECT * FROM runs WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1').get(task.id)
   const run = latest ? { ...latest } : null
   const retryOf = db.prepare(`
     SELECT t.id, t.title FROM task_links l JOIN tasks t ON t.id = l.dst WHERE l.src = ? AND l.kind = 'retry-of'`).get(task.id) || null
@@ -145,6 +146,10 @@ function decorate(db, task, { withEvents = false } = {}) {
     retry_of: retryOf && { ...retryOf },
     retried_by: retriedBy.map(r => ({ ...r }))
   }
+  // Derived on every read, never stored on the task
+  const turn = whoseTurnFor(task, latest)
+  out.whose_turn = { whose: turn.whose, rule: turn.rule }
+  out.pending_steers = turn.facts.pendingSteers
   if (withEvents) out.events = getEvents(task.id)
   return out
 }

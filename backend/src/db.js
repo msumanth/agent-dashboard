@@ -178,6 +178,31 @@ function migrate(db) {
     CREATE INDEX IF NOT EXISTS idx_cards_status ON cards(status);
     CREATE INDEX IF NOT EXISTS idx_cards_task   ON cards(task_id);
   `)
+  // --- inbox: durable lanes of messages, one per recipient (docs/concepts/07) ---
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS inbox (
+      seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+      lane         TEXT NOT NULL,
+      key          TEXT NOT NULL UNIQUE,
+      task_id      TEXT,
+      run_id       TEXT,
+      turn         INTEGER,
+      kind         TEXT NOT NULL,
+      sender       TEXT NOT NULL,
+      body_json    TEXT NOT NULL,
+      created_at   TEXT DEFAULT (datetime('now')),
+      delivered_at TEXT,
+      delivery_ref TEXT,
+      acked_at     TEXT,
+      FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_inbox_lane ON inbox(lane, acked_at);
+    CREATE INDEX IF NOT EXISTS idx_inbox_task ON inbox(task_id);
+  `)
+  // Turns taken on a run (a report belongs to one), and the secret its report tool presents
+  addColumn(db, 'runs', 'turns', 'INTEGER DEFAULT 0')
+  addColumn(db, 'runs', 'report_token', 'TEXT')
+
   // Optional command run in the agent's worktree before a merge
   addColumn(db, 'templates', 'test_command', 'TEXT')
   addColumn(db, 'tasks', 'test_command', 'TEXT')

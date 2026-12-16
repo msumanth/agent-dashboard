@@ -12,6 +12,9 @@ A developer dashboard for running and monitoring multiple Claude Code CLI agents
 - Stop any running agent (Windows: `taskkill /T /F`)
 - Run history with per-run log viewer
 - Retry a task as a new one on a fresh branch, linked to the original
+- Agents report through a `report` tool (finished / needs you / will check back / stopped); reports land in your **Inbox**, and a question with options becomes a card whose answer goes back to the agent
+- Message a task's agent at any time: messages wait in its inbox lane and are delivered when it is idle, as the next turn of the same session
+- Every task shows whose move it is (waiting on you / agent working / sending your message / nobody), decided by a rule table from typed facts
 - Decision cards: when a turn leaves commits on the agent's branch, a card asks whether to merge it, keep working or discard it; merging can run your test command first
 - Filter tasks by status (open / active / done / dropped)
 
@@ -70,6 +73,14 @@ backend/
     security.js    allowed Host / Origin rules
     db.js          SQLite schema via node:sqlite, migrations, stale-run recovery
     agents.js      run lifecycle (start / retry / continue, events -> DB/WebSocket, stop, cleanup)
+    inbox/
+      inboxService.js the only writer of the inbox (durable lanes: captain, worker:<runId>)
+      reports.js      worker reports, the human's messages (steering) and their delivery
+      whoseTurn.js    the whose-turn rule: a pure, ordered table of typed facts
+      turnFacts.js    reads those facts for a task
+    mcp/
+      reportServer.mjs  the app's MCP server (stdio): the agent's `report` tool
+      config.js         the --mcp-config each turn gets
     cards/
       cardService.js  the only writer of cards (decision / note / attention)
       settle.js       merge and discard effects run on a card click; raises the merge card
@@ -85,6 +96,7 @@ backend/
     routes/
       templates.js REST endpoints for templates
       cards.js     REST endpoints for cards
+      inbox.js     REST endpoints for the inbox, reports and messages
       tasks.js     REST endpoints for tasks and runs
 ```
 
@@ -95,6 +107,7 @@ Template — title, prompt, work_dir, git_repo, allowed_tools, max_turns, permis
 Task     — the same settings, template_id, status (open/active/done/dropped), closed_reason, closed_at, parent_id, start_policy, branch_from
 TaskEvent — task_id, seq, at, actor (user/host), type, payload   (the task's timeline, append-only)
 TaskLink — src, dst, kind (retry_of)
+Inbox    — seq, lane (captain | worker:<runId>), key (unique), task_id, run_id, turn, kind (report/steer/answer), sender, body, delivered_at, delivery_ref, acked_at
 Card     — task_id, key, kind (decision/note/attention), title, body_md, actions, status (open/answered/dismissed), answer, outcome
 Run    — task_id, pid, status, worktree_path, branch, branch_deleted_at, claude_session_id, started_at, ended_at
 Log    — run_id, type (prompt/system/text/thinking/tool_use/tool_result/tool_error/error/result/raw), content, ts
@@ -121,6 +134,14 @@ Cards are how the dashboard asks you something. The buttons on a card are drawn 
 - **Merge** first runs the task's **test command**, if one is set, in the agent's worktree. Then it makes a `git merge --no-ff` commit into the branch checked out in the working directory, but only if that checkout has no uncommitted changes to tracked files. Afterwards the task is done and the merged branch and worktree are removed. If anything stops it (a dirty checkout, failing tests, a conflict, which is aborted), nothing changes and an **attention card** says why, with **Try merge again**.
 - **Clean up branch** no longer uses a browser dialog: it raises a card asking to discard the branch. **Discard** deletes the branch and worktree and drops an unfinished task.
 - Each card raised, answered or put away, and each test run, merge or refusal, is on the task's timeline.
+
+### Reports, messages and whose turn
+
+Each agent turn gets the app's MCP server (`--mcp-config`) with one tool, `report`, and a line of system prompt asking the agent to call it once before ending its turn. The tool's fields are typed: `kind` is `finished`, `needs_captain`, `check_back` or `stop`, plus a `summary` and, for a choice, 2–3 `options`. The tool posts to `POST /api/runs/:runId/report` with a secret made for that run. Reports go to your **Inbox** and the task's timeline; `needs_captain` also raises a card (a decision when there are options; clicking one sends it to the agent as its next message).
+
+Messages you write to a task (the box under its log) go into that agent's lane in the durable `inbox` table. If the agent is idle they go out at once as the next turn of the same Claude session; if it is working they wait, and when the turn completes everything queued goes out together as one turn. After a failed or stopped turn queued messages wait for you (**deliver now**, or send another). A message is acknowledged only when the turn that carried it completes; otherwise, and after a restart, it goes back to the queue.
+
+Whose move it is comes from `whoseTurn()` in `backend/src/inbox/whoseTurn.js`: an ordered table over typed facts (task status, a running turn, the latest report's kind and whether you answered it, open cards, queued messages, how the last turn ended). Nothing reads the words of a report. The first matching row wins; the result and the rule's name (`rule:needs-captain`, `rule:captain-card`, …) are shown on the task card and written to its timeline when they change.
 
 ### Upgrading an existing database
 
@@ -161,6 +182,13 @@ GET    /api/cards/:id              One card
 POST   /api/cards/:id/answer       Click an action: { "action": "<id>" }; runs its effect -> { card, outcome }
 POST   /api/cards/:id/dismiss      Put a card away without choosing
 
+GET    /api/inbox?unacked=1&task_id=  The captain's lane (agents' reports), newest first, with the unread count
+POST   /api/inbox/ack              Mark read: { "seqs": [..] } or { "all": true }
+POST   /api/tasks/:id/messages     Message the task's agent: { "text": "...", "key": "<idempotency key>" }
+POST   /api/tasks/:id/messages/deliver  Deliver queued messages now if the agent is idle
+GET    /api/tasks/:id/messages     The agent's lane
+POST   /api/runs/:runId/report     The report tool's endpoint (needs the run's X-Taskboard-Report-Token)
+
 POST   /api/runs/:runId/stop       Stop a running agent
 POST   /api/runs/:runId/continue   Resume a finished run's session: { "prompt": "..." }
 POST   /api/runs/:runId/cleanup    Delete a finished run's branch and worktree
@@ -185,6 +213,7 @@ Both servers listen on 127.0.0.1 only and refuse requests whose `Host` is not `l
 { "type": "log",        "runId": "...", "entry": { "type": "prompt|system|text|thinking|tool_use|tool_result|tool_error|error|result|raw", "content": "..." } }
 { "type": "status",     "runId": "...", "status": "running|completed|failed|stopped" }
 { "type": "run_update", "runId": "...", "status": "..." }   (sent to every connected client)
+{ "type": "inbox_update", "taskId": "..." }   (every client)
 { "type": "card_update", "cardId": "...", "taskId": "...", "status": "open|answered|dismissed", "change": "raised|revised|answered|dismissed|outcome" }   (every client)
 { "type": "active_runs", "runs": ["runId", ...] }
 ```

@@ -309,9 +309,11 @@ test('running a template creates an active task with a timeline', { skip }, asyn
   assert.equal(full.activity, 'idle')
   assert.equal(full.run.id, run.id)
   // The turn left a commit, so a merge card went up before the run read as finished
-  assert.deepEqual(full.events.map(e => e.type), ['created', 'started', 'turn_started', 'turn_ended', 'card_raised'])
-  assert.equal(full.events[2].payload.prompt, 'write hello.txt')
-  assert.equal(full.events[3].payload.status, 'completed')
+  // whose_turn notes are covered in inbox.test.js
+  const steps = full.events.filter(e => e.type !== 'whose_turn')
+  assert.deepEqual(steps.map(e => e.type), ['created', 'started', 'turn_started', 'turn_ended', 'card_raised'])
+  assert.equal(steps[2].payload.prompt, 'write hello.txt')
+  assert.equal(steps[3].payload.status, 'completed')
 
   // Running the template again makes a second, separate task
   const again = (await post(`/api/templates/${template.id}/run`)).json()
@@ -370,7 +372,7 @@ test('done is refused while a turn runs; a done task cannot be continued', { ski
   assert.match(cont.json().error, /only an active task/)
   assert.equal((await post(`/api/tasks/${task.id}/drop`)).statusCode, 409, 'already closed')
 
-  const types = (await getTask(task.id)).events.map(e => e.type)
+  const types = (await getTask(task.id)).events.map(e => e.type).filter(t => t !== 'whose_turn')
   assert.deepEqual(types, ['created', 'started', 'turn_started', 'stop_requested', 'turn_ended', 'status_changed'])
 })
 
@@ -409,7 +411,7 @@ test('cleaning up a branch drops an unfinished task', { skip }, async () => {
   assert.equal(after.status, 'dropped')
   assert.equal(after.closed_reason, 'discarded')
   // The completed turn raised a merge card; without the branch it is put away
-  assert.deepEqual(after.events.slice(-3).map(e => e.type), ['branch_cleaned', 'status_changed', 'card_dismissed'])
+  assert.deepEqual(after.events.map(e => e.type).filter(t => t !== 'whose_turn').slice(-3), ['branch_cleaned', 'status_changed', 'card_dismissed'])
 })
 
 test('a done task keeps its status when its branch is cleaned up', { skip }, async () => {

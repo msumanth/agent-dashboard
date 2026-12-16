@@ -43,5 +43,14 @@ export const api = {
   answerCard:  (id, action)      => req('POST',   `/cards/${id}/answer`, { action }),
   dismissCard: (id)              => req('POST',   `/cards/${id}/dismiss`),
   askMerge:    (taskId)          => req('POST',   `/tasks/${taskId}/cards/merge`),
-  askDiscard:  (taskId)          => req('POST',   `/tasks/${taskId}/cards/discard`)
+  askDiscard:  (taskId)          => req('POST',   `/tasks/${taskId}/cards/discard`),
+
+  // Messages to a task's agent: delivered when it is idle
+  sendMessage:     (taskId, text, key) => req('POST', `/tasks/${taskId}/messages`, { text, key }),
+  deliverMessages: (taskId)        => req('POST',   `/tasks/${taskId}/messages/deliver`),
+  getMessages:     (taskId)        => req('GET',    `/tasks/${taskId}/messages`),
+
+  // The captain's inbox: the agents' reports
+  getInbox:    ()                => req('GET',    '/inbox?limit=100'),
+  ackInbox:    (seqs)            => req('POST',   '/inbox/ack', seqs === 'all' ? { all: true } : { seqs })
 }
