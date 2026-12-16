@@ -16,6 +16,7 @@ A developer dashboard for running and monitoring multiple Claude Code CLI agents
 - Agents report through a `report` tool (finished / needs you / will check back / stopped); reports land in your **Inbox**, and a question with options becomes a card whose answer goes back to the agent
 - Message a task's agent at any time: messages wait in its inbox lane and are delivered when it is idle, as the next turn of the same session
 - Every task shows whose move it is (waiting on you / agent working / sending your message / nobody), decided by a rule table from typed facts
+- An optional **first mate** (orchestrator, off by default): one Claude session you can ask for work in plain words. It answers, asks you on a card, messages a worker, or starts one, through typed tools only
 - An idle ladder: an agent that owes a move (ended a turn without reporting, said it would check back, or was cut off by a restart) is nudged once, then you get one stall card. A failed turn raises a card with Retry / Continue / Drop. Turns cut off by a backend restart are resumed
 - Decision cards: when a turn leaves commits on the agent's branch, a card asks whether to merge it, keep working or discard it; merging can run your test command first
 - Filter tasks by status (open / active / done / dropped)
@@ -84,7 +85,11 @@ backend/
       ladder.js       the idle ladder (nudge, then one stall card), failed-turn cards, resuming cut-off runs
     mcp/
       reportServer.mjs  the app's MCP server (stdio): the agent's `report` tool
+      orchestratorServer.mjs  the first mate's MCP server: its tools from orchestrator/tools.js
       config.js         the --mcp-config each turn gets
+    orchestrator/
+      tools.js        the first mate's tool spec (names, descriptions, schemas, which are moves)
+      orchestrator.js its session, inbox lane, context, tools, feed and ladder wake
     cards/
       cardService.js  the only writer of cards (decision / note / attention)
       settle.js       merge and discard effects run on a card click; raises the merge card
@@ -102,6 +107,7 @@ backend/
       templates.js REST endpoints for templates
       cards.js     REST endpoints for cards
       inbox.js     REST endpoints for the inbox, reports and messages
+      orchestrator.js  REST endpoints for the first mate
       tasks.js     REST endpoints for tasks and runs
 ```
 
@@ -136,7 +142,7 @@ Done and dropped tasks can't be continued. **Retry** makes a new task with the s
 Following the idle-ladder part of `docs/concepts/07`: on every tick (see below) and at boot, `inbox/ladder.js` looks at each active task whose agent is idle and asks the whose-turn rule who owes the next move. Only when it is the agent's (`rule:no-report`: it ended a turn without calling report; `rule:check-back`; `rule:turn-interrupted`) and nothing has happened for longer than a limit does it climb, one rung at a time:
 
 1. **Nudge** (after `TASKBOARD_IDLE_NUDGE_MS`, default 10 min; at once for a turn cut off by a restart): one short message from the host goes to the agent's inbox lane and out as the next turn of the same session.
-2. **Wake the orchestrator**: skipped; there is no orchestrator yet.
+2. **Wake the first mate** (only when it is on): it gets the stall's facts and makes one move; the stall card follows after another `TASKBOARD_STALL_CARD_MS` if nothing changes. When it is off this rung is skipped.
 3. **One stall card** (after `TASKBOARD_STALL_CARD_MS` more, default 15 min): *Nudge again* / *Stop nudging* / *Drop task*. One card per stall; putting it away or choosing *Stop nudging* leaves the task alone.
 
 The ladder never acts on your turn (a card is up, a question waits, the last turn failed or you stopped it). Any real activity starts it over: a turn it did not start, or a report. Each rung is a timeline event naming its rung and rule (`ladder:nudge`, `ladder:stall-card`). The agent's chip reads *agent owes a report*, *agent will check back* or *cut off by a restart* while it waits.
@@ -144,6 +150,17 @@ The ladder never acts on your turn (a card is up, a question waits, the last tur
 A **failed turn** raises an attention card: *Retry* (a new task on a fresh branch), *Continue* (tell this agent its turn failed and let it carry on in the same session; offered when the session exists) or *Drop task*.
 
 **Restarts.** A run left running by a previous backend process is marked `interrupted` when it has a Claude session and a branch, and the ladder resumes it on the first tick (with any messages that were queued for it); otherwise it is marked `failed` as before. At boot `git worktree prune` also drops worktree registrations whose folders are gone, and unused `.worktrees/` folders are removed as before.
+
+### The first mate (orchestrator)
+
+Following `docs/concepts/04`: an optional orchestrator, **off by default** because every message costs a Claude turn on your account. Turn it on with **first mate: off/on** in the header (or start the backend with `TASKBOARD_ORCHESTRATOR=1` to make on the default). `TASKBOARD_ORCHESTRATOR_MODEL` picks its model; without it no `--model` is passed and the CLI's default is used.
+
+- **One session.** A single Claude session, resumed by id across messages and restarts (kept in `app_settings`; **new conversation** forgets it). It runs in `backend/data/orchestrator/` (`TASKBOARD_ORCHESTRATOR_DIR`).
+- **Jailed.** No built-in tools (`--tools ""`, plus `--disallowedTools` for Bash, Read, Write, Edit, …) and only its own MCP server (`--strict-mcp-config`, for this session only). Its tools: `list_tasks`, `get_task` (task summaries, never logs), `spawn_worker`, `steer_worker`, `emit_card`, `answer`. Reading code is a worker's job.
+- **One move per message.** Each delivery (your message, your click on one of its cards, or a wake from the idle ladder) gets exactly one of `answer`, `emit_card`, `steer_worker`, `spawn_worker`; a second is refused. Reads are free.
+- **Structured brief.** `spawn_worker` takes your words verbatim, a title, a goal, a folder (only project folders the board already knows: those of templates and tasks), an optional template, blockers, parent and start policy. The worker's prompt puts your words first and says they outrank the rest.
+- **Durable input.** Messages wait in the `orchestrator` inbox lane and go out together when it is idle; they are acknowledged only when its turn completes, so a failed turn or a restart sends them again.
+- **Quiet surface.** Its questions are cards (a decision's buttons are drawn by the host, and your click goes back to it). The box above the cards takes your messages; under it a short feed shows what you said, what it did and its answers.
 
 ### The task graph and the ready query
 
@@ -235,6 +252,12 @@ POST   /api/tasks/:id/messages/deliver  Deliver queued messages now if the agent
 GET    /api/tasks/:id/messages     The agent's lane
 POST   /api/runs/:runId/report     The report tool's endpoint (needs the run's X-Taskboard-Report-Token)
 
+GET    /api/orchestrator           The first mate: enabled, model, running, queued, feed
+POST   /api/orchestrator/settings  { "enabled": true | false }
+POST   /api/orchestrator/messages  Write to it: { "text": "...", "key": "<idempotency key>" } (409 while off)
+POST   /api/orchestrator/reset     Forget its conversation
+POST   /api/orchestrator/tool      Its MCP server's endpoint (needs X-Taskboard-Orchestrator-Token)
+
 POST   /api/runs/:runId/stop       Stop a running agent
 POST   /api/runs/:runId/continue   Resume a finished run's session: { "prompt": "..." }
 POST   /api/runs/:runId/cleanup    Delete a finished run's branch and worktree
@@ -260,6 +283,7 @@ Both servers listen on 127.0.0.1 only and refuse requests whose `Host` is not `l
 { "type": "status",     "runId": "...", "status": "running|completed|failed|stopped" }
 { "type": "run_update", "runId": "...", "status": "..." }   (sent to every connected client)
 { "type": "inbox_update", "taskId": "..." }   (every client)
+{ "type": "orchestrator_update" }             (every client)
 { "type": "card_update", "cardId": "...", "taskId": "...", "status": "open|answered|dismissed", "change": "raised|revised|answered|dismissed|outcome" }   (every client)
 { "type": "active_runs", "runs": ["runId", ...] }
 ```

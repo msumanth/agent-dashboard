@@ -3,6 +3,7 @@ import taskRoutes from './routes/tasks.js'
 import templateRoutes from './routes/templates.js'
 import cardRoutes from './routes/cards.js'
 import inboxRoutes from './routes/inbox.js'
+import orchestratorRoutes from './routes/orchestrator.js'
 // Registers the idle ladder's turn and tick hooks and its card effects
 import './inbox/ladder.js'
 import { isAllowedHost, isAllowedOrigin, uiOrigins } from './security.js'
@@ -54,5 +55,6 @@ export async function buildApp({ port = Number(process.env.PORT) || DEFAULT_API_
   await app.register(taskRoutes)
   await app.register(cardRoutes)
   await app.register(inboxRoutes)
+  await app.register(orchestratorRoutes)
   return app
 }

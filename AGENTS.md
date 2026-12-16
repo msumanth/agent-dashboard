@@ -25,6 +25,7 @@ backend/src/
   inbox/inboxService.js the only writer of the inbox (durable lanes, idempotent keys)
   inbox/reports.js reports in, the human's messages out (delivered when idle), whose-turn notes
   inbox/whoseTurn.js pure, ordered rule table: typed facts -> { whose, rule }
+  orchestrator/    the first mate: tools.js (one tool spec), orchestrator.js (session, lane, tools)
   inbox/ladder.js  idle ladder on the shared tick: nudge, then one stall card; failed-turn cards
   mcp/reportServer.mjs the agent's `report` tool (stdio MCP server, no dependencies)
   cards/cardService.js  the only writer of cards; validates their shape (a decision has 2-3
@@ -38,7 +39,7 @@ backend/src/
   routes/          REST endpoints (templates.js, tasks.js, cards.js, inbox.js)
 backend/test/      node:test suites; fixtures/ holds stream-json samples and a fake claude
                    (FAKE_CLAUDE_MODE edit|fail|hang, FAKE_CLAUDE_DELAY_MS, FAKE_CLAUDE_REPORT to call
-                   the report tool through --mcp-config)
+                   the report tool through --mcp-config; FAKE_CLAUDE_TOOLS for the first mate's tools)
 frontend/src/      React + Vite + Tailwind UI
 ```
 
@@ -57,6 +58,7 @@ frontend/src/      React + Vite + Tailwind UI
 - **One writer per store.** Write tasks, task_events and task_links only through `tasks/taskService.js`, and add an event for every change to a task.
 - **Consent is a click on a card.** Anything that lands or throws away an agent's work (merge, discard) runs only as the effect of an action the human clicked on a host-drawn card; the host dispatches on `action.effect`, never on the action id. Don't add `confirm()` dialogs or other ways to approve. Card bodies are a Markdown subset rendered as text, never HTML.
 - **Whose turn is decided from typed facts.** Add a fact or a row to `whoseTurn.js` (and its table test) rather than reading report text; the order of `RULES` is the rule. Anything an agent must hear goes through an inbox lane with an idempotency key, never a direct `continueRun` from new code.
+- **The first mate is jailed and opt-in.** It has no built-in tools and only the tools in `orchestrator/tools.js`; add a capability there (with its rule in the tool's own description), never by giving it files or a shell. It stays off unless the captain turns it on, and it sees task summaries, never logs.
 - **Recover by absence.** The idle ladder acts only when the whose-turn rule says the worker owes a move and nothing has happened past a limit in `limits.js`; never on the captain's turn, never by reading what an agent wrote. It escalates to the human once per stall. It runs on the dispatcher's tick (`onTick`), not a timer of its own.
 - **The ready query is the dispatcher.** Only `readyTasks()` decides what starts by itself; don't add another queue, timer or scheduler. `blocks` is the only link that holds a start. Any cap on work is a named entry in `limits.js` with the physical reason for it.
 - **Schema changes are additive** (`addColumn` in `db.js`), so existing `backend/data/taskboard.db` files keep working. A change that must rewrite data bumps `SCHEMA_VERSION` in `db.js`, runs once in a transaction and backs the file up first (`backupBeforeDataMigration`).

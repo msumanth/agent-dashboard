@@ -18,7 +18,8 @@ import { limit } from '../limits.js'
  *
  *   rung 1  nudge: one short host message to the agent, delivered through its
  *           inbox lane as the next turn of the same session
- *   rung 2  wake the orchestrator (there is none yet, so this rung is skipped)
+ *   rung 2  wake the orchestrator with the stall's facts, when it is on
+ *           (orchestrator/orchestrator.js); when it is off this rung is skipped
  *   rung 3  one stall card to the human: Nudge again / Stop nudging / Drop
  *
  * It never acts on the captain's turn (a card is up, a question waits, the
@@ -35,10 +36,11 @@ import { limit } from '../limits.js'
 
 export const RUNG = { none: 0, nudged: 1, woken: 2, card: 3 }
 
-// Set when there is an orchestrator to wake (rung 2); until then the ladder goes from nudge to card
-let wakeOrchestrator = null
-export function setOrchestratorWake(fn) {
-  wakeOrchestrator = fn
+// The orchestrator to wake at rung 2: { enabled(): boolean, wake(facts) }. While it
+// is missing or off, the ladder goes from the nudge straight to the card.
+let orchestrator = null
+export function setOrchestratorWake(target) {
+  orchestrator = target
 }
 
 const NUDGES = {
@@ -120,10 +122,13 @@ async function reconcileTask(taskId, now) {
   if (now - since < wait) return null
 
   if (rung === RUNG.none && canContinue(run)) return nudge(task, run, rule, now)
-  if (rung < RUNG.woken && wakeOrchestrator) {
+  if (rung < RUNG.woken && orchestrator?.enabled()) {
     db().prepare('UPDATE runs SET ladder_rung = ?, ladder_at_ms = ? WHERE id = ?').run(RUNG.woken, now, run.id)
     tasks.recordEvent(taskId, 'host', 'ladder_climbed', { rung: RUNG.woken, rule: 'ladder:wake', because: rule })
-    await wakeOrchestrator({ taskId, runId: run.id, rule })
+    await orchestrator.wake({
+      taskId, runId: run.id, rule, why: WHY[rule] || 'owes the next move',
+      idleMs: now - run.idle_since_ms, count: run.ladder_count || 0
+    })
     return { action: 'woke', rule }
   }
   return raiseStall(task, run, rule, now)

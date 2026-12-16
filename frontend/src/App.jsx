@@ -5,6 +5,7 @@ import { TemplateCard } from './components/TemplateCard'
 import { TaskForm } from './components/TaskForm'
 import { CardStack } from './components/CardStack'
 import { Inbox } from './components/Inbox'
+import { FirstMate } from './components/FirstMate'
 import { useWsEvent } from './useWebSocket'
 
 const TASK_FILTERS = ['all', 'open', 'active', 'done', 'dropped']
@@ -35,6 +36,7 @@ export default function App() {
   const [templates, setTemplates] = useState([])
   const [cards, setCards] = useState([])
   const [inbox, setInbox] = useState({ items: [], unacked: 0 })
+  const [firstMate, setFirstMate] = useState(null)
   const [loading, setLoading] = useState(true)
   const [modal, setModal] = useState(null) // null | { mode: 'create' | 'edit', template? }
   const [filter, setFilter] = useState('active')
@@ -60,6 +62,13 @@ export default function App() {
   useWsEvent('run_update', () => { load() })
   useWsEvent('card_update', () => { load() })
   useWsEvent('inbox_update', () => { load() })
+
+  const loadFirstMate = useCallback(() => { api.getOrchestrator().then(setFirstMate).catch(() => {}) }, [])
+  useEffect(() => { loadFirstMate() }, [loadFirstMate])
+  useWsEvent('orchestrator_update', () => { loadFirstMate() })
+  const toggleFirstMate = async () => {
+    setFirstMate(await api.setOrchestrator(!firstMate?.enabled))
+  }
 
   const tasksById = new Map(tasks.map(t => [t.id, t]))
   const openCardsByTask = new Map()
@@ -168,6 +177,17 @@ export default function App() {
         </div>
 
         <button
+            onClick={toggleFirstMate}
+            title={firstMate?.enabled
+              ? 'Turn the first mate off. Messages to it wait until it is on again.'
+              : 'Turn on the first mate: an orchestrator agent you can ask for work. Each message costs a Claude turn on your account.'}
+            className={`text-xs px-3 py-1.5 rounded border font-mono ${firstMate?.enabled
+              ? 'text-emerald-300 border-emerald-600/40 bg-emerald-600/10'
+              : 'text-gray-500 border-gray-800 hover:text-gray-300'}`}
+          >
+            first mate: {firstMate?.enabled ? 'on' : 'off'}
+          </button>
+          <button
           onClick={() => setModal({ mode: 'create' })}
           className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 rounded text-xs font-mono transition-colors"
         >
@@ -183,6 +203,7 @@ export default function App() {
           <Inbox items={inbox.items} tasksById={tasksById} onOpenTask={openTask} onChanged={load} />
         ) : view === 'tasks' ? (
           <>
+          <FirstMate state={firstMate} onChanged={loadFirstMate} onOpenTask={openTask} />
           <CardStack cards={cards} tasksById={tasksById} onOpenTask={openTask} onChanged={load} />
           {visibleTasks.length === 0 ? (
             <div className="text-center py-24">

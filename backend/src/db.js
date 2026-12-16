@@ -199,6 +199,22 @@ function migrate(db) {
     CREATE INDEX IF NOT EXISTS idx_inbox_lane ON inbox(lane, acked_at);
     CREATE INDEX IF NOT EXISTS idx_inbox_task ON inbox(task_id);
   `)
+  // --- small app settings (orchestrator on/off, its session id) ---
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key        TEXT PRIMARY KEY,
+      value      TEXT,
+      updated_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS orchestrator_feed (
+      seq     INTEGER PRIMARY KEY AUTOINCREMENT,
+      at      TEXT DEFAULT (datetime('now')),
+      kind    TEXT NOT NULL,
+      text    TEXT NOT NULL,
+      task_id TEXT,
+      card_id TEXT
+    );
+  `)
   // Turns taken on a run (a report belongs to one), and the secret its report tool presents
   addColumn(db, 'runs', 'turns', 'INTEGER DEFAULT 0')
   addColumn(db, 'runs', 'report_token', 'TEXT')
