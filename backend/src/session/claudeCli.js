@@ -25,7 +25,10 @@ export function claudeBin() {
 /**
  * CLI arguments for one turn.
  * options: { maxTurns, allowedTools: string[], permissionMode, resumeSessionId,
- *            mcpConfig: JSON string, appendSystemPrompt, extraAllowedTools: string[] }
+ *            mcpConfig: JSON string, appendSystemPrompt, extraAllowedTools: string[],
+ *            strictMcpConfig: only the servers in mcpConfig, not the user's own,
+ *            builtinTools: string[] (the built-in tools to offer; [] = none),
+ *            disallowedTools: string[], model: passed as --model only when set }
  */
 export function buildArgs(prompt, options = {}) {
   const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose']
@@ -33,7 +36,12 @@ export function buildArgs(prompt, options = {}) {
   if (options.maxTurns) args.push('--max-turns', String(options.maxTurns))
   // --mcp-config takes several values: keep another flag right after it
   if (options.mcpConfig) args.push('--mcp-config', options.mcpConfig)
+  if (options.strictMcpConfig) args.push('--strict-mcp-config')
   if (options.appendSystemPrompt) args.push('--append-system-prompt', options.appendSystemPrompt)
+  if (options.model) args.push('--model', options.model)
+  // --tools and --disallowedTools take several values; each is followed by another flag
+  if (Array.isArray(options.builtinTools)) args.push('--tools', options.builtinTools.join(','))
+  if (options.disallowedTools?.length) args.push('--disallowedTools', options.disallowedTools.join(','))
   const allowed = [...(options.allowedTools || []), ...(options.extraAllowedTools || [])]
   if (allowed.length) args.push('--allowedTools', allowed.join(','))
   const mode = options.permissionMode

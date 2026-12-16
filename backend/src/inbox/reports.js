@@ -152,9 +152,10 @@ export async function steer(taskId, text, { key, sender = 'user', kind = 'steer'
 }
 
 function promptFor(rows) {
-  if (rows.length === 1) return rows[0].body.text
-  const from = r => r.sender === 'host' ? '(from the taskboard) ' : ''
-  const header = rows.some(r => r.sender === 'host') ? 'Messages for you' : 'Messages from the captain'
+  const FROM = { host: '(from the taskboard) ', orchestrator: '(from the first mate) ' }
+  const from = r => FROM[r.sender] || ''
+  if (rows.length === 1) return rows[0].sender === 'orchestrator' ? `The first mate says: ${rows[0].body.text}` : rows[0].body.text
+  const header = rows.some(r => r.sender !== 'user') ? 'Messages for you' : 'Messages from the captain'
   return [`${header} while you were working, oldest first:`, '',
     ...rows.map((r, i) => `${i + 1}. ${from(r)}${r.body.text}`)].join('\n')
 }
@@ -182,7 +183,8 @@ export async function deliverPending(taskId) {
     inbox.markDelivered(rows.map(r => r.seq), ref)
     try {
       // A turn that carries only the host's own messages (ladder nudges) is the host's
-      await continueRun(run.id, promptFor(rows), { actor: rows.every(r => r.sender === 'host') ? 'host' : 'user' })
+      const senders = new Set(rows.map(r => r.sender))
+      await continueRun(run.id, promptFor(rows), { actor: senders.size === 1 && !senders.has('user') ? [...senders][0] : 'user' })
     } catch (err) {
       inbox.returnDelivery(lane, ref)
       tasks.recordEvent(taskId, 'host', 'delivery_failed', { seqs: rows.map(r => r.seq), reason: err.message })

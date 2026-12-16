@@ -21,6 +21,12 @@ export const api = {
   deleteTemplate: (id)           => req('DELETE', `/templates/${id}`),
   runTemplate:    (id)           => req('POST',   `/templates/${id}/run`),
 
+  // The first mate (orchestrator): opt-in
+  getOrchestrator:    ()          => req('GET',  '/orchestrator'),
+  setOrchestrator:    (enabled)   => req('POST', '/orchestrator/settings', { enabled }),
+  sendToOrchestrator: (text, key) => req('POST', '/orchestrator/messages', { text, key }),
+  resetOrchestrator:  ()          => req('POST', '/orchestrator/reset'),
+
   // Tasks: units of work
   getTasks:   (statuses)         => req('GET',    `/tasks${statuses ? `?status=${statuses.join(',')}` : ''}`),
   getTask:    (id)               => req('GET',    `/tasks/${id}`),

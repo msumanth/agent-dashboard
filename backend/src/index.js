@@ -5,6 +5,7 @@ import { sweepStaleWorktrees, reconcileAfterRestart } from './agents.js'
 import { returnUnacked } from './inbox/inboxService.js'
 import { setReportApiBase } from './mcp/config.js'
 import { requestTick, startTicker } from './tasks/dispatcher.js'
+import { deliver as deliverToOrchestrator, isEnabled as orchestratorOn } from './orchestrator/orchestrator.js'
 
 const PORT = Number(process.env.PORT) || DEFAULT_API_PORT
 const WS_PORT = Number(process.env.WS_PORT) || DEFAULT_WS_PORT
@@ -31,5 +32,7 @@ setReportApiBase(`http://127.0.0.1:${PORT}`)
 const autoStarted = await requestTick('boot')
 if (autoStarted.length) console.log(`Started ${autoStarted.length} ready task(s)`)
 startTicker()
+// Messages to the first mate that a restart cut off go out again (it resumes its session)
+if (orchestratorOn()) deliverToOrchestrator().catch(err => console.error(`first mate: ${err.message}`))
 console.log(`API  → http://127.0.0.1:${PORT}`)
 console.log(`WS   → ws://127.0.0.1:${WS_PORT}`)
