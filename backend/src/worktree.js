@@ -1,6 +1,6 @@
 import { execFileSync, execFile } from 'child_process'
 import { join } from 'path'
-import { mkdirSync, rmSync, existsSync } from 'fs'
+import { mkdirSync, rmSync, existsSync, readdirSync, statSync, realpathSync } from 'fs'
 import { promisify } from 'util'
 
 const execFileAsync = promisify(execFile)
@@ -28,10 +28,11 @@ export function sanitizeBranch(name) {
 
 /**
  * Create an isolated git worktree for a run.
+ * The new branch starts at baseRef (default HEAD).
  * Returns { worktreePath, branch }. For a non-git directory the run works in
  * the directory itself and branch is null.
  */
-export async function createWorktree(workDir, runId, taskTitle) {
+export async function createWorktree(workDir, runId, taskTitle, baseRef = 'HEAD') {
   if (!isGitRepo(workDir)) {
     return { worktreePath: workDir, branch: null }
   }
@@ -43,7 +44,7 @@ export async function createWorktree(workDir, runId, taskTitle) {
   const worktreePath = join(worktreesRoot, runId)
 
   try {
-    await git(['worktree', 'add', '-b', branch, worktreePath, 'HEAD'], workDir)
+    await git(['worktree', 'add', '-b', branch, worktreePath, baseRef], workDir)
   } catch (err) {
     throw new Error(`Failed to create worktree: ${err.message}`)
   }
@@ -80,26 +81,71 @@ async function removeWorktreeDir(workDir, worktreePath) {
 }
 
 /**
- * Called when a run ends. Keeps the agent's branch so its work survives:
- * uncommitted changes are committed to the branch, then only the worktree
- * directory is removed. Returns { committed, error }.
+ * Called at the end of each turn. Commits anything the agent left
+ * uncommitted to the run's branch and keeps the worktree, so the same
+ * session can be continued there. Returns { committed, error }.
  */
-export async function finalizeWorktree(workDir, worktreePath, branch, runId) {
-  if (!branch || !worktreePath || worktreePath === workDir) return { committed: false }
-
-  let committed = false
-  let error = null
-  if (existsSync(worktreePath)) {
-    try {
-      committed = await commitPendingChanges(worktreePath, runId)
-    } catch (err) {
-      error = err
-    }
+export async function saveWorktree(workDir, worktreePath, branch, runId) {
+  if (!branch || !worktreePath || worktreePath === workDir || !existsSync(worktreePath)) {
+    return { committed: false, error: null }
   }
+  try {
+    return { committed: await commitPendingChanges(worktreePath, runId), error: null }
+  } catch (err) {
+    return { committed: false, error: err }
+  }
+}
 
-  // If saving the changes failed, keep the directory so nothing is lost.
-  if (!error) await removeWorktreeDir(workDir, worktreePath)
-  return { committed, error }
+/**
+ * Make sure a run's worktree exists at its recorded path, recreating it from
+ * the run's branch if it was removed (Claude resumes sessions by directory,
+ * so the path must stay the same).
+ */
+export async function ensureWorktree(workDir, worktreePath, branch) {
+  if (!branch || !worktreePath || worktreePath === workDir || existsSync(worktreePath)) return
+  try { await git(['worktree', 'prune'], workDir) } catch {}
+  mkdirSync(join(workDir, '.worktrees'), { recursive: true })
+  try {
+    await git(['worktree', 'add', worktreePath, branch], workDir)
+  } catch (err) {
+    throw new Error(`Failed to recreate worktree for ${branch}: ${err.message}`)
+  }
+}
+
+async function isWorktreeRoot(path) {
+  try {
+    const { stdout } = await git(['rev-parse', '--show-toplevel'], path)
+    return realpathSync(stdout.trim()) === realpathSync(path)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Remove worktree folders under <workDir>/.worktrees that no kept run owns.
+ * Leftover changes are committed to the folder's branch first; a folder
+ * whose changes cannot be saved is left in place. Returns removed paths.
+ */
+export async function sweepWorktrees(workDir, keepRunIds) {
+  const root = join(workDir, '.worktrees')
+  if (!existsSync(root) || !isGitRepo(workDir)) return []
+  const removed = []
+  for (const name of readdirSync(root)) {
+    if (keepRunIds.has(name)) continue
+    const path = join(root, name)
+    if (!statSync(path).isDirectory()) continue
+    // Only touch real worktrees: inside the repo any folder resolves to the
+    // main checkout, and committing there would land on the user's branch.
+    if (!(await isWorktreeRoot(path))) continue
+    try {
+      await commitPendingChanges(path, name)
+    } catch {
+      continue // could not save its changes: keep it
+    }
+    await removeWorktreeDir(workDir, path)
+    removed.push(path)
+  }
+  return removed
 }
 
 /**

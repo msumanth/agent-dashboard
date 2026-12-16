@@ -12,6 +12,7 @@ const TYPE_STYLES = {
   system:      'text-blue-400',
   thinking:    'text-gray-500 italic',
   tool_error:  'text-orange-400',
+  prompt:      'text-purple-300 font-semibold',
 }
 
 const TYPE_PREFIX = {
@@ -21,9 +22,58 @@ const TYPE_PREFIX = {
   result:      '→ ',
   tool_error:  '✗ tool error: ',
   system:      '⚙ ',
+  prompt:      '▶ you: ',
   thinking:    '… ',
   text:        '',
   raw:         '',
+}
+
+// Statuses after which a run's session can take another turn
+const IDLE_STATUSES = ['completed', 'stopped', 'failed']
+
+function ContinueBox({ runId, onSent }) {
+  const [text, setText] = useState('')
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState(null)
+
+  const send = async (e) => {
+    e.preventDefault()
+    if (!text.trim()) return
+    setSending(true)
+    setError(null)
+    try {
+      await api.continueRun(runId, text)
+      setText('')
+      onSent?.()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setSending(false)
+    }
+  }
+
+  return (
+    <form onSubmit={send} className="border-t border-gray-800 p-2 flex gap-2 items-start">
+      <textarea
+        value={text}
+        onChange={e => setText(e.target.value)}
+        onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e) }}
+        placeholder="Continue this run: tell the agent what to do next (⌘/Ctrl+Enter)"
+        rows={2}
+        className="flex-1 bg-gray-950 border border-gray-700 rounded px-2 py-1 text-xs font-mono resize-y focus:outline-none focus:border-purple-500"
+      />
+      <div className="flex flex-col gap-1 items-end">
+        <button
+          type="submit"
+          disabled={sending || !text.trim()}
+          className="px-3 py-1.5 bg-purple-600/20 text-purple-300 border border-purple-600/30 hover:bg-purple-600/30 rounded text-xs font-mono disabled:opacity-50"
+        >
+          {sending ? 'Sending...' : 'Continue'}
+        </button>
+        {error && <span className="text-xs text-red-400 font-mono max-w-48 text-right">{error}</span>}
+      </div>
+    </form>
+  )
 }
 
 function LogLine({ entry }) {
@@ -48,16 +98,24 @@ function LogLine({ entry }) {
   )
 }
 
-export function RunLog({ run, autoScroll = true }) {
+export function RunLog({ run, taskActive = true, autoScroll = true }) {
   const [entries, setEntries] = useState([])
   const [status, setStatus] = useState(run?.status)
+  // Fresh copy of the run row: the session id arrives after the list was loaded
+  const [runInfo, setRunInfo] = useState(run)
   const bottomRef = useRef(null)
+
+  const refreshRun = () => {
+    if (run?.id) api.getRun(run.id).then(setRunInfo).catch(() => {})
+  }
 
   useEffect(() => {
     if (!run?.id) return
     // Load existing logs
     api.getLogs(run.id).then(logs => setEntries(logs)).catch(() => {})
     setStatus(run.status)
+    setRunInfo(run)
+    refreshRun()
 
     // Subscribe to live events
     subscribeRun(run.id)
@@ -72,7 +130,15 @@ export function RunLog({ run, autoScroll = true }) {
   useWsEvent('status', (msg) => {
     if (msg.runId !== run?.id) return
     setStatus(msg.status)
+    if (msg.status !== 'running') refreshRun()
   })
+
+  useWsEvent('run_update', (msg) => {
+    if (msg.runId === run?.id && msg.branch_deleted) refreshRun()
+  })
+
+  const canContinue = taskActive && IDLE_STATUSES.includes(status) &&
+    runInfo?.claude_session_id && !runInfo?.branch_deleted_at
 
   useEffect(() => {
     if (autoScroll) bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -95,9 +161,10 @@ export function RunLog({ run, autoScroll = true }) {
         {entries.length === 0 && (
           <div className="text-gray-600 text-xs font-mono">Waiting for output...</div>
         )}
-        {entries.map((e, i) => <LogLine key={e.id || i} entry={e} />)}
+        {entries.map((e, i) => <LogLine key={e.id != null ? `db-${e.id}` : `live-${i}`} entry={e} />)}
         <div ref={bottomRef} />
       </div>
+      {canContinue && <ContinueBox runId={run.id} onSent={() => setStatus('running')} />}
     </div>
   )
 }

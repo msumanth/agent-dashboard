@@ -1,16 +1,18 @@
 # Agent Taskboard
 
-A developer dashboard for running and monitoring multiple Claude Code CLI agents concurrently. Define tasks with prompts and repo paths, launch agents in isolated git worktrees, and watch live output stream in real time.
+A developer dashboard for running and monitoring multiple Claude Code CLI agents concurrently. Save templates with prompts and repo paths, run them as tasks in isolated git worktrees, and watch live output stream in real time.
 
 ## Features
 
-- Create and manage tasks (prompt, working directory, git repo, tool permissions, turn limits)
+- Save reusable templates (prompt, working directory, git repo, tool permissions, turn limits), or run a task once without saving
+- Every run is a task with a status you close yourself: open, active, done or dropped, plus a timeline of what happened
 - Run up to 5–10 concurrent Claude Code agents
 - Each run gets an isolated git worktree — no file conflicts between agents
 - Live streaming output via WebSocket (tool calls, results, errors)
 - Stop any running agent (Windows: `taskkill /T /F`)
 - Run history with per-run log viewer
-- Filter tasks by status (running / completed / failed)
+- Retry a task as a new one on a fresh branch, linked to the original
+- Filter tasks by status (open / active / done / dropped)
 
 ## Requirements
 
@@ -66,26 +68,51 @@ backend/
     ws.js          WebSocket server (loopback, Host/Origin checks)
     security.js    allowed Host / Origin rules
     db.js          SQLite schema via node:sqlite, migrations, stale-run recovery
-    agents.js      run lifecycle (worktree, events -> DB/WebSocket, stop, cleanup)
+    agents.js      run lifecycle (start / retry / continue, events -> DB/WebSocket, stop, cleanup)
+    tasks/
+      taskService.js  the only writer of tasks, task_events and task_links
+      templates.js    template CRUD
+      policy.js       retry base and migrated-task status (easy to flip)
     session/
       claudeCli.js   ClaudeCliSession: runs the claude CLI, normalized events, resume
     streamParser.js  stream-json -> log entries
     worktree.js    git worktree create / finalize / branch cleanup per run
     routes/
-      tasks.js     REST endpoints (tasks CRUD + run/stop)
+      templates.js REST endpoints for templates
+      tasks.js     REST endpoints for tasks and runs
 ```
 
 ### Data model
 
 ```
-Task   — title, prompt, work_dir, git_repo, allowed_tools, max_turns, permission_mode
+Template — title, prompt, work_dir, git_repo, allowed_tools, max_turns, permission_mode
+Task     — the same settings, template_id, status (open/active/done/dropped), closed_reason, closed_at, parent_id, start_policy, branch_from
+TaskEvent — task_id, seq, at, actor (user/host), type, payload   (the task's timeline, append-only)
+TaskLink — src, dst, kind (retry_of)
 Run    — task_id, pid, status, worktree_path, branch, branch_deleted_at, claude_session_id, started_at, ended_at
-Log    — run_id, type (system/text/thinking/tool_use/tool_result/tool_error/error/result/raw), content, ts
+Log    — run_id, type (prompt/system/text/thinking/tool_use/tool_result/tool_error/error/result/raw), content, ts
 ```
+
+### Templates and tasks
+
+A **template** is a saved recipe; it never runs itself. **Run** on a template creates a new task from it and starts it. **+ New** can also save a template or *Run once* without saving one. Deleting a template keeps the tasks made from it.
+
+A **task** is one piece of work with one run (one conversation, which you can continue). Its status is a record you control, not a copy of the process state:
+
+- `open` — created, not started (`POST /api/tasks` without `start`); **Start** begins it.
+- `active` — started. The card also shows a derived activity: running, idle, idle (failed), and so on.
+- `done` — you marked it finished. Refused while its agent is running.
+- `dropped` — you gave up on it, or cleaned up its branch while it was open or active.
+
+Done and dropped tasks can't be continued. **Retry** makes a new task with the same settings on a fresh branch from `HEAD`, linked to the original (`retry_of`); the original keeps its status and branch. Every step (created, started, turns, stop, close, retry, cleanup) is added to the task's timeline, shown under ▼.
+
+### Upgrading an existing database
+
+The first start after this change converts the old tables once (guarded by `PRAGMA user_version`): each old task becomes a template with the same id, and each of its runs becomes its own task, `active`, or `dropped` if its branch was already cleaned up. Before converting a database that has tasks, the backend copies it to `backend/data/backups/taskboard-v0-before-migration-<time>.db`. Both choices, and the retry base, are in `backend/src/tasks/policy.js`.
 
 ### Worktree isolation
 
-Each run creates a branch `agent/<task-name>-<runId>` and a worktree at `<work_dir>/.worktrees/<runId>/`. When the run ends, any uncommitted changes are committed to the branch (`agent run <runId>`) and the worktree folder is removed; the branch is kept until you click **Clean up branch** in the run history (`POST /api/runs/:runId/cleanup`). Falls back to the original directory for non-git folders.
+Each run creates a branch `agent/<task-name>-<runId>` and a worktree at `<work_dir>/.worktrees/<runId>/`. At the end of each turn, any uncommitted changes are committed to the branch (`agent run <runId>`). The branch and worktree are kept so you can **Continue** the run: the box under a finished run's log resumes the same Claude session (`claude --resume`) in the same worktree as a new turn on that run (`POST /api/runs/:runId/continue`). **Clean up branch** in the run history deletes both the branch and the worktree (`POST /api/runs/:runId/cleanup`). At startup the backend removes worktree folders whose run was deleted or cleaned up, committing any leftover changes to their branch first. Falls back to the original directory for non-git folders.
 
 ### Stopping agents
 
@@ -94,14 +121,26 @@ On Windows, stop sends `taskkill /PID <pid> /T /F` to kill the full process tree
 ## API
 
 ```
-GET    /api/tasks                  List all tasks with latest runs
-POST   /api/tasks                  Create task
-PUT    /api/tasks/:id              Update task
-DELETE /api/tasks/:id              Delete task
+GET    /api/templates              List templates
+GET    /api/templates/:id          Get one template
+POST   /api/templates              Create template
+PUT    /api/templates/:id          Update template
+DELETE /api/templates/:id          Delete template (its tasks are kept)
+POST   /api/templates/:id/run      Create a task from the template and start it -> { task, run }
 
-POST   /api/tasks/:id/runs         Start a new run
+GET    /api/tasks?status=open,active  List tasks with their latest run and derived activity
+GET    /api/tasks/:id              Get one task with its timeline
+GET    /api/tasks/:id/events       The task's timeline
+POST   /api/tasks                  Create an ad-hoc task; { ..., "start": true } also starts it -> { task, run }
+POST   /api/tasks/:id/start        Start an open task
+POST   /api/tasks/:id/retry        New task, same settings, fresh branch, linked as retry_of
+POST   /api/tasks/:id/done         Close as done (refused while running)
+POST   /api/tasks/:id/drop         Close as dropped: { "reason": "..." } optional
+DELETE /api/tasks/:id              Delete a task, its runs and logs
+
 POST   /api/runs/:runId/stop       Stop a running agent
-POST   /api/runs/:runId/cleanup    Delete a finished run's branch
+POST   /api/runs/:runId/continue   Resume a finished run's session: { "prompt": "..." }
+POST   /api/runs/:runId/cleanup    Delete a finished run's branch and worktree
 GET    /api/runs/:runId            Get one run
 GET    /api/runs/:runId/logs       Fetch log entries (supports ?offset=N)
 ```
@@ -120,8 +159,8 @@ Both servers listen on 127.0.0.1 only and refuse requests whose `Host` is not `l
 
 **Server → Client**
 ```json
-{ "type": "log",        "runId": "...", "entry": { "type": "system|text|thinking|tool_use|tool_result|tool_error|error|result|raw", "content": "..." } }
+{ "type": "log",        "runId": "...", "entry": { "type": "prompt|system|text|thinking|tool_use|tool_result|tool_error|error|result|raw", "content": "..." } }
 { "type": "status",     "runId": "...", "status": "running|completed|failed|stopped" }
-{ "type": "run_update", "runId": "...", "status": "..." }
+{ "type": "run_update", "runId": "...", "status": "..." }   (sent to every connected client)
 { "type": "active_runs", "runs": ["runId", ...] }
 ```

@@ -19,7 +19,7 @@ const EMPTY = {
   permission_mode: 'default'
 }
 
-export function TaskForm({ task, onSave, onCancel }) {
+export function TaskForm({ task, onSave, onRunOnce, onCancel }) {
   const [form, setForm] = useState(EMPTY)
   const [saving, setSaving] = useState(false)
 
@@ -48,15 +48,16 @@ export function TaskForm({ task, onSave, onCancel }) {
     )
   }
 
-  const handleSubmit = async (e) => {
+  const submitWith = (fn) => async (e) => {
     e.preventDefault()
     setSaving(true)
     try {
-      await onSave(form)
+      await fn(form)
     } finally {
       setSaving(false)
     }
   }
+  const handleSubmit = submitWith(onSave)
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
@@ -161,8 +162,18 @@ export function TaskForm({ task, onSave, onCancel }) {
           disabled={saving}
           className="px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded text-sm font-mono transition-colors"
         >
-          {saving ? 'Saving...' : task ? 'Update Task' : 'Create Task'}
+          {saving ? 'Saving...' : task ? 'Update Template' : 'Save Template'}
         </button>
+        {!task && onRunOnce && (
+          <button
+            type="button"
+            disabled={saving}
+            onClick={e => { if (e.currentTarget.form.reportValidity()) submitWith(onRunOnce)(e) }}
+            className="px-4 py-2 bg-purple-600/20 text-purple-300 border border-purple-600/30 hover:bg-purple-600/30 disabled:opacity-50 rounded text-sm font-mono transition-colors"
+          >
+            Run once (don't save)
+          </button>
+        )}
         <button
           type="button"
           onClick={onCancel}

@@ -14,13 +14,18 @@ backend/src/
   app.js           buildApp(): Fastify app with Host/Origin checks and routes (no listen; tests inject)
   ws.js            createWsServer(): loopback WebSocket with Host/Origin checks
   security.js      the allowed Host / Origin rules shared by both servers
-  db.js            node:sqlite schema, additive migrations, reconcileStaleRuns()
-  agents.js        run lifecycle: worktree, session events -> DB/WebSocket, stop, cleanup
+  db.js            node:sqlite schema, additive migrations, the one-time v0 -> v1 data
+                   migration (PRAGMA user_version, backup first), reconcileStaleRuns()
+  agents.js        run lifecycle: start / retry / continue (resume) turns, stop, cleanup,
+                   boot reconcile and worktree sweep; WebSocket broadcast
+  tasks/taskService.js  the only writer of tasks, task_events, task_links; status transitions
+  tasks/templates.js    template CRUD
+  tasks/policy.js  RETRY_BASE and migratedTaskStatus(): product choices kept in one place
   session/claudeCli.js  ClaudeCliSession: the only code that knows `claude` CLI flags and output;
                    start / resume / abort / subscribe to normalized events
   streamParser.js  pure: stream-json event -> [{ type, content }] log entries
-  worktree.js      git worktree create / finalize (commit leftovers, keep branch) / delete branch
-  routes/tasks.js  REST endpoints
+  worktree.js      git worktree create / save (commit leftovers) / recreate / sweep / delete branch
+  routes/          REST endpoints (templates.js, tasks.js)
 backend/test/      node:test suites; fixtures/ holds stream-json samples and a fake claude
 frontend/src/      React + Vite + Tailwind UI
 ```
@@ -35,8 +40,10 @@ frontend/src/      React + Vite + Tailwind UI
 ## Rules that no check enforces
 
 - **Local only.** Both servers bind 127.0.0.1 and refuse foreign `Host` headers and non-UI `Origin`s (`backend/src/security.js`). Do not loosen this; change the UI port with `TASKBOARD_UI_PORT`, or list other origins in `TASKBOARD_UI_ORIGINS`.
-- **Agents' work is kept.** A finished run's changes stay on its `agent/...` branch; only an explicit cleanup deletes it.
-- **Schema changes are additive** (`addColumn` in `db.js`), so existing `backend/data/taskboard.db` files keep working.
+- **Agents' work is kept.** A run's changes stay on its `agent/...` branch and its worktree stays so the run can be continued; only an explicit cleanup deletes them. A run is one conversation: a continue is a new turn on the same run, never a new run.
+- **Templates don't run; tasks do.** A task has one run. Its `status` (open/active/done/dropped) is set only by `taskService` and only by explicit actions; anything about the process (running, idle, failed) is derived for display, never stored on the task.
+- **One writer per store.** Write tasks, task_events and task_links only through `tasks/taskService.js`, and add an event for every change to a task.
+- **Schema changes are additive** (`addColumn` in `db.js`), so existing `backend/data/taskboard.db` files keep working. A change that must rewrite data bumps `SCHEMA_VERSION` in `db.js`, runs once in a transaction and backs the file up first (`backupBeforeDataMigration`).
 - **Never interpret natural language with code.** Parse typed fields (stream-json, API payloads) only.
 - **Talk to Claude through the session.** Spawning `claude` or reading its raw output belongs in `session/claudeCli.js` only; the rest of the backend consumes its normalized events.
 - **Tests use the fake CLI.** Set `CLAUDE_BIN` and `TASKBOARD_DB=:memory:`; never start a real `claude` from a test.
