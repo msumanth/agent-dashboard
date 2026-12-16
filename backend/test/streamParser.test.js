@@ -66,6 +66,15 @@ test('very long tool output is truncated', () => {
   assert.match(entry.content, /\[truncated 500 chars\]$/)
 })
 
+test('rate limit events are quiet unless the limit bites', () => {
+  // Shape as the CLI sends it (2.1.x)
+  const ok = { type: 'rate_limit_event', rate_limit_info: { status: 'allowed', resetsAt: 1797461400, rateLimitType: 'five_hour' } }
+  assert.deepEqual(parseStreamEvent(ok), [])
+  const [entry] = parseStreamEvent({ ...ok, rate_limit_info: { ...ok.rate_limit_info, status: 'rejected' } })
+  assert.equal(entry.type, 'system')
+  assert.match(entry.content, /^rate limit: rejected \(five_hour\) until \d{4}-\d\d-\d\d \d\d:\d\d UTC$/)
+})
+
 test('unknown events fall back to their JSON', () => {
   assert.deepEqual(parseStreamEvent({ type: 'stream_event', x: 1 }), [{ type: 'stream_event', content: '{"type":"stream_event","x":1}' }])
 })

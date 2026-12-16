@@ -207,6 +207,10 @@ The first start after this change converts the old tables once (guarded by `PRAG
 
 Each run creates a branch `agent/<task-name>-<runId>` and a worktree at `<work_dir>/.worktrees/<runId>/`. At the end of each turn, any uncommitted changes are committed to the branch (`agent run <runId>`). The branch and worktree are kept so you can **Continue** the run: the box under a finished run's log resumes the same Claude session (`claude --resume`) in the same worktree as a new turn on that run (`POST /api/runs/:runId/continue`). **Clean up branch** in the run history deletes both the branch and the worktree (`POST /api/runs/:runId/cleanup`). At startup the backend removes worktree folders whose run was deleted or cleaned up, committing any leftover changes to their branch first. Falls back to the original directory for non-git folders.
 
+### Each turn is its own Claude session
+
+Every `claude -p` gets the backend's environment minus a parent Claude Code session's markers (`CLAUDECODE`, `CLAUDE_PID`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_CHILD_*`, `_BRIDGE_*`, `_SESSION_*`, `_HOST_*`, `_MESSAGING_*`). When the backend was started from inside Claude Code, a turn that inherits them acts as that session's child and ignores `--permission-mode`. Credentials, settings and the API endpoint are passed through unchanged.
+
 ### Stopping agents
 
 On Windows, stop sends `taskkill /PID <pid> /T /F` to kill the full process tree. Pause is not supported on Windows (no SIGSTOP).
