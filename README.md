@@ -6,7 +6,8 @@ A developer dashboard for running and monitoring multiple Claude Code CLI agents
 
 - Save reusable templates (prompt, working directory, git repo, tool permissions, turn limits), or run a task once without saving
 - Every run is a task with a status you close yourself: open, active, done or dropped, plus a timeline of what happened
-- Run up to 5–10 concurrent Claude Code agents
+- Run several Claude Code agents at once
+- A task graph: subtasks under a parent, `blocks` / `related` / `basis` links (no cycles), and a start policy. A task set to start when ready starts by itself once every blocker is done; you can hold it back or start it yourself
 - Each run gets an isolated git worktree — no file conflicts between agents
 - Live streaming output via WebSocket (tool calls, results, errors)
 - Stop any running agent (Windows: `taskkill /T /F`)
@@ -72,6 +73,7 @@ backend/
     ws.js          WebSocket server (loopback, Host/Origin checks)
     security.js    allowed Host / Origin rules
     db.js          SQLite schema via node:sqlite, migrations, stale-run recovery
+    limits.js      the limits ledger: every cap the host enforces, with its reason and env variable
     agents.js      run lifecycle (start / retry / continue, events -> DB/WebSocket, stop, cleanup)
     inbox/
       inboxService.js the only writer of the inbox (durable lanes: captain, worker:<runId>)
@@ -86,7 +88,8 @@ backend/
       settle.js       merge and discard effects run on a card click; raises the merge card
       testCommand.js  runs a task's test command before a merge
     tasks/
-      taskService.js  the only writer of tasks, task_events and task_links
+      taskService.js  the only writer of tasks, task_events and task_links; the ready query
+      dispatcher.js   starts ready tasks on a tick (after changes, when a turn ends, at boot, on a timer)
       templates.js    template CRUD
       policy.js       retry base and migrated-task status (easy to flip)
     session/
@@ -104,9 +107,9 @@ backend/
 
 ```
 Template — title, prompt, work_dir, git_repo, allowed_tools, max_turns, permission_mode, test_command
-Task     — the same settings, template_id, status (open/active/done/dropped), closed_reason, closed_at, parent_id, start_policy, branch_from
+Task     — the same settings, template_id, status (open/active/done/dropped), closed_reason, closed_at, parent_id, start_policy (on-request/when-ready), gate (null/captain), branch_from
 TaskEvent — task_id, seq, at, actor (user/host), type, payload   (the task's timeline, append-only)
-TaskLink — src, dst, kind (retry_of)
+TaskLink — src, dst, kind (blocks: src blocks dst / related / basis: dst builds on src / retry-of)
 Inbox    — seq, lane (captain | worker:<runId>), key (unique), task_id, run_id, turn, kind (report/steer/answer), sender, body, delivered_at, delivery_ref, acked_at
 Card     — task_id, key, kind (decision/note/attention), title, body_md, actions, status (open/answered/dismissed), answer, outcome
 Run    — task_id, pid, status, worktree_path, branch, branch_deleted_at, claude_session_id, started_at, ended_at
@@ -125,6 +128,26 @@ A **task** is one piece of work with one run (one conversation, which you can co
 - `dropped` — you gave up on it, or cleaned up its branch while it was open or active.
 
 Done and dropped tasks can't be continued. **Retry** makes a new task with the same settings on a fresh branch from `HEAD`, linked to the original (`retry_of`); the original keeps its status and branch. Every step (created, started, turns, stop, close, retry, cleanup) is added to the task's timeline, shown under ▼.
+
+### The task graph and the ready query
+
+Tasks form a graph (following `docs/concepts/05-task-graph.md`):
+
+- **Parent** (`parent_id`): containment. Subtasks are listed indented under their parent; **+ subtask** on a task card makes one. A parent never starts by itself just because it has children.
+- **`blocks`**: the only link that holds a start. A task is not ready until every task that blocks it is `done`. A link that would close a cycle is refused (409), and so is blocking a task that has already started. A dropped blocker never clears: the task shows "a blocker was dropped" and waits for you (remove the link, or start it yourself).
+- **`related`** (informational) and **`basis`** (this task builds on that one's answer; one per task) hold nothing.
+- **Start policy**: `on-request` (default; only **Start** starts it) or `when-ready` (the host starts it). **Auto / Manual** on an open task switches it.
+- **Gate**: **Hold** puts the `captain` gate on an open task so it does not start by itself; **Release** lifts it.
+
+The ready query (`readyTasks()` in `taskService.js`) is the whole dispatcher:
+
+```
+ready = status open AND no gate AND start_policy when-ready AND every `blocks` source is done
+```
+
+`tasks/dispatcher.js` runs it after any task, link, gate or policy change, when a turn ends, at boot and on a timer (`TASKBOARD_TICK_MS`, default 5 s) as a safety net. It starts ready tasks oldest first and records `auto_started` with the rule (`rule:ready`) on the task's timeline. Ticks never overlap and a task is claimed before it starts, so a tick racing a click starts it once. The only cap is the running-agents limit in the limits ledger (`backend/src/limits.js`): automatic starts wait while `TASKBOARD_MAX_AGENTS` (default 8) agents are running; a start you ask for is never held. Each limit there carries the physical reason it exists.
+
+Open tasks show where they stand: **ready**, **waiting on blockers**, **held by you**, **a blocker was dropped**, or **waiting on you** (on request). Links added or removed are written to both tasks' timelines.
 
 ### Cards: merge or discard with a click
 
@@ -169,7 +192,14 @@ GET    /api/tasks?status=open,active  List tasks with their latest run and deriv
 GET    /api/tasks/:id              Get one task with its timeline
 GET    /api/tasks/:id/events       The task's timeline
 POST   /api/tasks                  Create an ad-hoc task; { ..., "start": true } also starts it -> { task, run }
+                                   Graph fields: parent_id, start_policy, blocked_by: [ids], related: [ids], basis, gate
 POST   /api/tasks/:id/start        Start an open task
+POST   /api/tasks/:id/gate         Hold or release an open task: { "gate": "captain" } or { "gate": null }
+POST   /api/tasks/:id/start-policy { "start_policy": "on-request" | "when-ready" } (open tasks)
+POST   /api/links                  Link tasks: { "src", "dst", "kind": "blocks" | "related" | "basis" } (src blocks dst)
+POST   /api/links/remove           Remove a link: same body
+GET    /api/ready                  The ready query's tasks, running agents and the limits ledger
+POST   /api/ready/tick             Run the ready query now; returns the ids it started
 POST   /api/tasks/:id/retry        New task, same settings, fresh branch, linked as retry_of
 POST   /api/tasks/:id/done         Close as done (refused while running)
 POST   /api/tasks/:id/drop         Close as dropped: { "reason": "..." } optional

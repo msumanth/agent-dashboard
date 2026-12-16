@@ -1,8 +1,10 @@
 import { getDb } from '../db.js'
 import * as tasks from '../tasks/taskService.js'
 import * as cards from '../cards/cardService.js'
+import { requestTick } from '../tasks/dispatcher.js'
+import { ledger } from '../limits.js'
 import { PERMISSION_MODES } from '../session/claudeCli.js'
-import { startTask, retryTask, stopRun, continueRun, cleanupRun, getRunLogs } from '../agents.js'
+import { startTask, retryTask, stopRun, continueRun, cleanupRun, getRunLogs, getActiveRuns } from '../agents.js'
 
 function handle(fn) {
   return async (req, reply) => {
@@ -38,21 +40,64 @@ export default async function taskRoutes(app) {
   // An ad-hoc task (no template). { start: true } starts it at once.
   app.post('/api/tasks', handle(async (req) => {
     const { title, prompt, work_dir, git_repo, allowed_tools = [], max_turns = 20, permission_mode = 'default',
-      test_command = null, parent_id = null, start_policy = 'on-request', start = false } = req.body || {}
+      test_command = null, parent_id = null, start_policy = 'on-request', start = false,
+      blocked_by = [], related = [], basis = null, gate = null } = req.body || {}
     if (permission_mode && !PERMISSION_MODES.includes(permission_mode)) {
       const err = new Error(`permission_mode must be one of ${PERMISSION_MODES.join(', ')}`)
       err.statusCode = 400
       throw err
     }
+    if (start && blocked_by.length) {
+      const live = blocked_by.map(id => tasks.getTaskRow(id)).filter(t => t && t.status !== 'done')
+      if (live.length) {
+        const err = new Error(`blocked by ${live.map(t => t.title).join(', ')}; create it to start when ready instead`)
+        err.statusCode = 409
+        throw err
+      }
+    }
     const task = tasks.createTask(
       { title, prompt, work_dir, git_repo, allowed_tools, max_turns, permission_mode, test_command },
-      { parentId: parent_id, startPolicy: start_policy }
+      { parentId: parent_id, startPolicy: start_policy, blockedBy: blocked_by, related, basis, gate }
     )
     if (start) return startTask(task.id)
     return { task: tasks.getTask(task.id), run: null }
   }))
 
   app.post('/api/tasks/:id/start', handle(async (req) => startTask(req.params.id)))
+
+  // --- The task graph ---
+
+  // Link two tasks: { src, dst, kind: blocks | related | basis }. src blocks dst.
+  app.post('/api/links', handle(async (req) => {
+    const { src, dst, kind } = req.body || {}
+    return tasks.addLink(src, dst, kind)
+  }))
+
+  app.post('/api/links/remove', handle(async (req) => {
+    const { src, dst, kind } = req.body || {}
+    return tasks.removeLink(src, dst, kind)
+  }))
+
+  // Hold an open task back from starting ({ gate: "captain" }) or release it ({ gate: null })
+  app.post('/api/tasks/:id/gate', handle(async (req) => {
+    tasks.setGate(req.params.id, req.body?.gate ?? null)
+    return tasks.getTask(req.params.id)
+  }))
+
+  app.post('/api/tasks/:id/start-policy', handle(async (req) => {
+    tasks.setStartPolicy(req.params.id, req.body?.start_policy)
+    return tasks.getTask(req.params.id)
+  }))
+
+  // Open tasks the dispatcher would start now, and the limits it works under
+  app.get('/api/ready', async () => ({
+    ready: tasks.readyTasks().map(t => ({ id: t.id, title: t.title })),
+    running: getActiveRuns().length,
+    limits: ledger()
+  }))
+
+  // Run the ready query now; returns the ids it started
+  app.post('/api/ready/tick', async () => ({ started: await requestTick('requested') }))
 
   app.post('/api/tasks/:id/retry', handle(async (req) => retryTask(req.params.id)))
 

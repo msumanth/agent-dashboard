@@ -81,11 +81,12 @@ export default function App() {
     load()
   }
 
+  // form carries the graph fields: parent_id, blocked_by, start, start_policy
   const handleRunOnce = async (form) => {
-    await api.createTask({ ...form, start: true })
+    await api.createTask(form)
     setModal(null)
     setView('tasks')
-    setFilter('active')
+    setFilter(form.start ? 'active' : 'all')
     load()
   }
 
@@ -204,6 +205,7 @@ export default function App() {
               {visibleTasks.map(({ task, depth }) => (
                 <div key={task.id} id={`task-${task.id}`}>
                   <TaskCard task={task} depth={depth} onRefresh={load} onOpenTask={openTask}
+                    onAddSubtask={id => setModal({ mode: 'create', parentId: id })}
                     openCards={openCardsByTask.get(task.id) || 0} onShowCards={showCards} />
                 </div>
               ))}
@@ -243,13 +245,16 @@ export default function App() {
           <div className="bg-gray-900 border border-gray-700 rounded-lg w-full max-w-2xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between px-6 py-4 border-b border-gray-800">
               <h2 className="font-semibold text-sm">
-                {modal.mode === 'edit' ? 'Edit Template' : 'New Prompt'}
+                {modal.mode === 'edit' ? 'Edit Template'
+                  : modal.parentId ? `New subtask of ${tasksById.get(modal.parentId)?.title || 'task'}` : 'New Prompt'}
               </h2>
               <button onClick={() => setModal(null)} className="text-gray-500 hover:text-gray-300 text-lg">✕</button>
             </div>
             <div className="p-6">
               <TaskForm
                 task={modal.template}
+                tasks={tasks}
+                parentId={modal.parentId || ''}
                 onSave={handleSaveTemplate}
                 onRunOnce={modal.mode === 'create' ? handleRunOnce : undefined}
                 onCancel={() => setModal(null)}

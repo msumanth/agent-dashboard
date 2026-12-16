@@ -15,7 +15,10 @@ export function turnFacts(task, run = latestRun(task.id)) {
     openCards: db.prepare(`SELECT COUNT(*) AS n FROM cards WHERE task_id = ? AND status = 'open'`).get(task.id).n,
     pendingSteers: run
       ? db.prepare(`SELECT COUNT(*) AS n FROM inbox WHERE lane = ? AND delivered_at IS NULL`).get(`worker:${run.id}`).n
-      : 0
+      : 0,
+    startPolicy: task.start_policy || 'on-request',
+    gate: task.gate || null,
+    ...blockerCounts(db, task.id)
   }
   if (run?.turns) {
     const report = db.prepare(`SELECT seq, body_json FROM inbox WHERE lane = 'captain' AND kind = 'report'
@@ -28,6 +31,15 @@ export function turnFacts(task, run = latestRun(task.id)) {
     }
   }
   return facts
+}
+
+function blockerCounts(db, taskId) {
+  const rows = db.prepare(`SELECT t.status FROM task_links l JOIN tasks t ON t.id = l.src
+                           WHERE l.dst = ? AND l.kind = 'blocks'`).all(taskId)
+  return {
+    blockersOpen: rows.filter(r => r.status === 'open' || r.status === 'active').length,
+    deadWaits: rows.filter(r => r.status === 'dropped').length
+  }
 }
 
 export function latestRun(taskId) {

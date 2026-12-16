@@ -203,6 +203,10 @@ function migrate(db) {
   addColumn(db, 'runs', 'turns', 'INTEGER DEFAULT 0')
   addColumn(db, 'runs', 'report_token', 'TEXT')
 
+  // What an open/active task waits on besides its blockers (e.g. 'captain': held by the human)
+  addColumn(db, 'tasks', 'gate', 'TEXT')
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_task_links_dst ON task_links(dst, kind)`)
+
   // Optional command run in the agent's worktree before a merge
   addColumn(db, 'templates', 'test_command', 'TEXT')
   addColumn(db, 'tasks', 'test_command', 'TEXT')

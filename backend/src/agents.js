@@ -72,6 +72,10 @@ export function sessionOptionsForTask(task, run = null) {
 
 const newReportToken = () => randomBytes(24).toString('hex')
 
+export function isStarting(taskId) {
+  return starting.has(taskId)
+}
+
 export function isRunActive(runId) {
   return activeRuns.has(runId)
 }
@@ -118,11 +122,27 @@ export async function whileSettling(taskId, fn) {
  * Start an open task: create its run, worktree and a new Claude session.
  * Returns { task, run }. Throws errors with a statusCode for the HTTP layer.
  */
+// Tasks between the open check and markStarted; claimed synchronously so two
+// callers (a click and the dispatcher) can never both start one task
+const starting = new Set()
+
 export async function startTask(taskId) {
   const db = getDb()
   const task = tasks.getTaskRow(taskId)
   if (!task) throw fail(404, 'Task not found')
-  if (task.status !== 'open') throw fail(409, `Task is ${task.status}; only an open task can start`)
+  if (task.status !== 'open' || starting.has(taskId)) {
+    throw fail(409, `Task is ${starting.has(taskId) ? 'already starting' : task.status}; only an open task can start`)
+  }
+  starting.add(taskId)
+  try {
+    return await startClaimedTask(task)
+  } finally {
+    starting.delete(taskId)
+  }
+}
+
+async function startClaimedTask(task) {
+  const db = getDb()
 
   const runId = randomUUID()
   db.prepare(`INSERT INTO runs (id, task_id, status, report_token) VALUES (?, ?, 'pending', ?)`).run(runId, task.id, newReportToken())

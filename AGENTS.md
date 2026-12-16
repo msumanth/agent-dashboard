@@ -18,7 +18,9 @@ backend/src/
                    migration (PRAGMA user_version, backup first), reconcileStaleRuns()
   agents.js        run lifecycle: start / retry / continue (resume) turns, stop, cleanup,
                    boot reconcile and worktree sweep; WebSocket broadcast
-  tasks/taskService.js  the only writer of tasks, task_events, task_links; status transitions
+  tasks/taskService.js  the only writer of tasks, task_events, task_links; status transitions; the ready query
+  tasks/dispatcher.js   starts what the ready query returns, on a tick; no queue of its own
+  limits.js        the limits ledger: every cap the host enforces, with its reason
   tasks/templates.js    template CRUD
   inbox/inboxService.js the only writer of the inbox (durable lanes, idempotent keys)
   inbox/reports.js reports in, the human's messages out (delivered when idle), whose-turn notes
@@ -54,6 +56,7 @@ frontend/src/      React + Vite + Tailwind UI
 - **One writer per store.** Write tasks, task_events and task_links only through `tasks/taskService.js`, and add an event for every change to a task.
 - **Consent is a click on a card.** Anything that lands or throws away an agent's work (merge, discard) runs only as the effect of an action the human clicked on a host-drawn card; the host dispatches on `action.effect`, never on the action id. Don't add `confirm()` dialogs or other ways to approve. Card bodies are a Markdown subset rendered as text, never HTML.
 - **Whose turn is decided from typed facts.** Add a fact or a row to `whoseTurn.js` (and its table test) rather than reading report text; the order of `RULES` is the rule. Anything an agent must hear goes through an inbox lane with an idempotency key, never a direct `continueRun` from new code.
+- **The ready query is the dispatcher.** Only `readyTasks()` decides what starts by itself; don't add another queue, timer or scheduler. `blocks` is the only link that holds a start. Any cap on work is a named entry in `limits.js` with the physical reason for it.
 - **Schema changes are additive** (`addColumn` in `db.js`), so existing `backend/data/taskboard.db` files keep working. A change that must rewrite data bumps `SCHEMA_VERSION` in `db.js`, runs once in a transaction and backs the file up first (`backupBeforeDataMigration`).
 - **Never interpret natural language with code.** Parse typed fields (stream-json, API payloads) only.
 - **Talk to Claude through the session.** Spawning `claude` or reading its raw output belongs in `session/claudeCli.js` only; the rest of the backend consumes its normalized events.
